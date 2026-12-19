@@ -33,6 +33,8 @@ let running=false,wakeLock=null;
 $('startBtn').onclick=async()=>{
   const st=$('stage'),c=$('sendCanvas');st.hidden=false;
   try{await st.requestFullscreen()}catch(e){}
+  /* phone as the sender: turn the code sideways so it fills the screen */
+  try{if(innerHeight>innerWidth&&screen.orientation&&screen.orientation.lock)await screen.orientation.lock('landscape')}catch(e){}
   try{wakeLock=await navigator.wakeLock?.request('screen')}catch(e){}
   const C=+$('cols').value,hold=+$('hold').value,ecc=+$('ecc').value,ctx=c.getContext('2d');
   const useProv=sendMode==='file'?prov:null;if(sendMode==='file'&&(!prov||!fileOk(C,K,ecc))){st.hidden=true;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});$('fileInfo').textContent=prov?'Too few squares to carry a file. Use at least about 64 across.':'Pick a file first.';return}
@@ -40,7 +42,7 @@ $('startBtn').onclick=async()=>{
   running=true;let tick=0,frame=0;$('stageNote').hidden=false;setTimeout(()=>{$('stageNote').hidden=true},2500);
   const loop=()=>{if(!running)return;if(c.width!==Math.round(innerWidth*devicePixelRatio))fit();if(tick++%hold===0)renderFrame(ctx,c.width,c.height,frame++,C,K,ecc,useProv);requestAnimationFrame(loop)};loop();
 };
-function stop(){if(!running)return;running=false;try{wakeLock&&wakeLock.release();wakeLock=null}catch(e){}$('stage').hidden=true;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
+function stop(){if(!running)return;running=false;try{screen.orientation&&screen.orientation.unlock&&screen.orientation.unlock()}catch(e){}try{wakeLock&&wakeLock.release();wakeLock=null}catch(e){}$('stage').hidden=true;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
 $('stage').onclick=stop;addEventListener('keydown',e=>{if(e.key==='Escape')stop()});
 document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&running)stop()});
 
