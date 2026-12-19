@@ -432,7 +432,7 @@ $('camBtn').onclick=async()=>{
   if(camRun){camRun=false;return}
   resetOut('Asking for the camera…');
   try{camStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:60}}})}
-  catch(err){$('status').textContent='The camera is blocked here. Inside the Claude app, pages are not allowed to use the camera, so open the hosted version of Sightline in your phone\'s browser, or film a video and load it below.';return}
+  catch(err){$('status').innerHTML='The camera is blocked here. Open <a href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/#receive" target="_blank" rel="noopener">the Sightline website</a> in your phone\'s browser or use the Android app, or film a video and load it below.';return}
   const v=$('camVid');v.srcObject=camStream;v.hidden=false;await v.play();
   const tr=camStream.getVideoTracks()[0];try{await tr.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
   const set=tr.getSettings?tr.getSettings():{};
