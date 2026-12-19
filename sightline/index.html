@@ -54,7 +54,7 @@
 <li>Turn the monitor brightness up and switch off nearby lamps that reflect on it.</li>
 <li>Press Start. The codes fill the screen. Press Esc or tap to stop.</li>
 <li>On the phone, open this page, choose Receive, and press Use the camera. Or film the screen with the normal camera app (4K, 60 fps if it has it) and load the video.</li>
-<li>Hold the phone sideways and steady, so the white border just fits in the frame, for about 10 seconds.</li>
+<li>Hold the phone sideways and steady, so the white border just fits in the frame, for about 10 seconds. Resting it on something helps a lot: shaky hands make the focus hunt.</li>
 </ol>
 <p class="warn">Warning: the screen flashes quickly. Don't use this around anyone with photosensitive epilepsy.</p>
 <button class="go" id="startBtn" style="width:100%">Start flashing</button>
@@ -72,6 +72,7 @@
 <div class="box">
 <div class="row" style="margin-bottom:12px"><label for="camRes">Camera quality</label><select id="camRes" style="width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:0 12px"><option value="1080" selected>1080p (faster to decode)</option><option value="4k">4K (for big grids)</option></select>
 <label style="display:flex;align-items:center;gap:10px;margin-top:10px;font-weight:400"><input type="checkbox" id="camExp" checked style="width:22px;height:22px;accent-color:var(--acc)"> Short exposure (sharper frames, if the phone allows it)</label></div>
+<div class="row" id="camDevRow" hidden style="margin-bottom:12px"><label for="camDev">Which camera</label><select id="camDev" style="width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:0 12px"><option value="">Automatic</option></select><div class="hint">If the picture looks zoomed in or blurry, pick a different camera (some phones pick the zoom lens).</div></div>
 <button class="go" id="camBtn" style="width:100%;margin-bottom:12px">Use the camera (live)</button>
 <video id="camVid" playsinline muted hidden style="width:100%;border-radius:10px;background:#000;margin-bottom:12px"></video>
 <label class="drop" for="vid"><b style="font-weight:500">Or load a video you filmed</b><br><span class="hint">MP4 or MOV from the phone's camera app. It stays on this phone; nothing is uploaded.</span><input id="vid" type="file" accept="video/*"></label>

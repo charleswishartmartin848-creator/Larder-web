@@ -82,9 +82,10 @@ function cpuSource(img){
     for(let c=0;c<3;c++)out[k+c]=(data[i+c]*(1-fx)+data[i+4+c]*fx)*(1-fy)+(data[j+c]*(1-fx)+data[j+4+c]*fx)*fy};
   return{W,H,small:{V,sw,sh,fx:f,fy:f},
     pts(p){const n=p.length/2,out=new Float32Array(n*3);for(let i=0;i<n;i++)bil(p[2*i],p[2*i+1],out,3*i);return out},
-    grid(h,C,R,s,y0,rS){const out=new Float32Array(C*R*3),offs=[[0,0],[rS,0],[-rS,0],[0,rS],[0,-rS]],t=new Float32Array(3);
-      for(let r=0;r<R;r++)for(let c=0;c<C;c++){let a=0,b=0,d=0;const u0=IX+(c+.5)*s,v0=y0+(r+.5)*s;
-        for(const[du,dv]of offs){const u=u0+du,v=v0+dv,w=h[6]*u+h[7]*v+1;bil((h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w,t,0);a+=t[0];b+=t[1];d+=t[2]}
+    setDrift(d){this.drift=d},
+    grid(h,C,R,s,y0,rS){const out=new Float32Array(C*R*3),offs=[[0,0],[rS,0],[-rS,0],[0,rS],[0,-rS]],t=new Float32Array(3),dr=this.drift;
+      for(let r=0;r<R;r++)for(let c=0;c<C;c++){let a=0,b=0,d=0;let u0=IX+(c+.5)*s,v0=y0+(r+.5)*s;if(dr){const[x,y]=driftAt(dr,c,r);u0+=x*s;v0+=y*s}
+        for(const[du,dv]of offs){const[x,y]=mapH(h,u0+du,v0+dv);bil(x,y,t,0);a+=t[0];b+=t[1];d+=t[2]}
         const k=(r*C+c)*3;out[k]=a/5;out[k+1]=b/5;out[k+2]=d/5}
       return out}};
 }
@@ -99,9 +100,11 @@ in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
     const head=`#version 300 es
 precision highp float;uniform sampler2D img;uniform vec2 sz;uniform vec3 hx,hy,hw;out vec4 o;
 vec3 at(vec2 q){return texture(img,(q+.5)/sz).rgb;}
-vec2 mp(vec2 uv){vec3 a=vec3(uv,1.);return vec2(dot(hx,a),dot(hy,a))/dot(hw,a);}
+uniform vec4 ds;
+vec2 mp(vec2 uv){vec3 a=vec3(uv,1.);vec2 p=vec2(dot(hx,a),dot(hy,a))/dot(hw,a);if(ds.w!=0.){vec2 d=(p-ds.xy)/ds.z,o=d;for(int i=0;i<5;i++)o=d/(1.+ds.w*dot(o,o));p=ds.xy+o*ds.z;}return p;}
 `;
-    const fsGrid=head+`uniform float s,y0,ix,rS;void main(){vec2 c=floor(gl_FragCoord.xy);vec2 uv=vec2(ix+(c.x+.5)*s,y0+(c.y+.5)*s);
+    const fsGrid=head+`uniform float s,y0,ix,rS,useDr;uniform vec2 cr;uniform sampler2D dr;void main(){vec2 c=floor(gl_FragCoord.xy);vec2 uv=vec2(ix+(c.x+.5)*s,y0+(c.y+.5)*s);
+if(useDr>0.)uv+=texture(dr,(c+.5)/cr).xy*s;
 vec3 v=at(mp(uv))+at(mp(uv+vec2(rS,0.)))+at(mp(uv-vec2(rS,0.)))+at(mp(uv+vec2(0.,rS)))+at(mp(uv-vec2(0.,rS)));o=vec4(v/5.,1.);}`;
     const fsPts=head+`uniform highp sampler2D pts;uniform int pw;void main(){ivec2 c=ivec2(gl_FragCoord.xy);vec2 q=texelFetch(pts,c,0).xy;o=vec4(at(q),1.);}`;
     const fsCls=`#version 300 es
@@ -134,7 +137,8 @@ o=vec4(float(bk)/255.,clamp((sqrt(b2)-sqrt(b1))*.5,0.,255.)/255.,0.,1.);}`;
     const ptex=gl.createTexture(),otex=gl.createTexture(),fb=gl.createFramebuffer();
     const sc=document.createElement('canvas'),sx=sc.getContext('2d',{willReadFrequently:true});
     const mt=()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const k of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);return t};
-    GL={gl,pg,pp,pc,tex,ptex,otex,fb,sc,sx,W:0,H:0,meas:mt(),decA:mt(),decB:mt(),refT:mt(),cr:''};return GL;
+    const dtex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,dtex);for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+    GL={gl,pg,pp,pc,tex,ptex,otex,fb,sc,sx,W:0,H:0,meas:mt(),decA:mt(),decB:mt(),refT:mt(),dtex,cr:''};return GL;
   }catch(e){console.warn('WebGL off',e);return GL=false}
 }
 function gpuSource(el,W,H){
@@ -147,7 +151,13 @@ function gpuSource(el,W,H){
   const target=(w,h)=>{gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,g.otex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
     gl.bindFramebuffer(gl.FRAMEBUFFER,g.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,g.otex,0);gl.viewport(0,0,w,h)};
   const read=(w,h,n)=>{const px=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,px);const out=new Float32Array(n*3);for(let i=0;i<n;i++){out[3*i]=px[4*i];out[3*i+1]=px[4*i+1];out[3*i+2]=px[4*i+2]}gl.bindFramebuffer(gl.FRAMEBUFFER,null);return out};
+  let drift=null;
+  const setDr=pr=>{const U=k=>gl.getUniformLocation(pr,k);if(!drift){gl.uniform1f(U('useDr'),0);return}
+    const{PX,PY,du,dv}=drift,buf=new Float32Array(PX*PY*4);for(let i=0;i<PX*PY;i++){buf[4*i]=du[i];buf[4*i+1]=dv[i]}
+    gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,g.dtex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA16F,PX,PY,0,gl.RGBA,gl.FLOAT,buf);
+    gl.uniform1i(U('dr'),7);gl.uniform1f(U('useDr'),1);gl.uniform2f(U('cr'),drift.C,drift.R);gl.activeTexture(gl.TEXTURE0)};
   const common=(pr,h)=>{gl.useProgram(pr);gl.uniform1i(gl.getUniformLocation(pr,'img'),0);gl.uniform2f(gl.getUniformLocation(pr,'sz'),W,H);
+    {const d=h&&h.dist;const L=gl.getUniformLocation(pr,'ds');if(L)gl.uniform4f(L,d?d.cx:0,d?d.cy:0,d?d.rn:1,d&&d.k1?d.k1:0)}
     if(h){gl.uniform3f(gl.getUniformLocation(pr,'hx'),h[0],h[1],h[2]);gl.uniform3f(gl.getUniformLocation(pr,'hy'),h[3],h[4],h[5]);gl.uniform3f(gl.getUniformLocation(pr,'hw'),h[6],h[7],1)}};
   return{W,H,small:{V,sw,sh,fx:W/sw,fy:H/sh},
     pts(p){upload();gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,g.tex);const n=p.length/2,pw=Math.min(1024,n),ph=Math.ceil(n/pw),buf=new Float32Array(pw*ph*2);buf.set(p);
@@ -160,7 +170,7 @@ function gpuSource(el,W,H){
       if(g.cr!==C+'x'+R){for(const t of[g.meas,g.decA,g.decB])alloc(t);g.cr=C+'x'+R}
       gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,g.tex);
       const into=t=>{gl.bindFramebuffer(gl.FRAMEBUFFER,g.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);gl.viewport(0,0,C,R)};
-      into(g.meas);common(g.pg,h);for(const[k,v]of[['s',s],['y0',y0],['ix',IX],['rS',rS]])gl.uniform1f(gl.getUniformLocation(g.pg,k),v);gl.drawArrays(gl.TRIANGLES,0,3);
+      into(g.meas);common(g.pg,h);for(const[k,v]of[['s',s],['y0',y0],['ix',IX],['rS',rS]])gl.uniform1f(gl.getUniformLocation(g.pg,k),v);setDr(g.pg);gl.drawArrays(gl.TRIANGLES,0,3);
       /* 2: read only the two calibration rows back, work out the colour references */
       const row=y=>{const px=new Uint8Array(C*4);gl.readPixels(0,y,C,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return px};
       const refs=calib(row(0),row(R-1));const rt=new Float32Array(K*NB*2*4);
@@ -177,7 +187,8 @@ function gpuSource(el,W,H){
       const n=C*R,sym=new Uint8Array(n),conf=new Float32Array(n);
       for(let i=0;i<n;i++){sym[i]=px[4*i];conf[i]=K===2?(px[4*i+1]-128)/40:px[4*i+1]*2}
       return{sym,conf}},
-    grid(h,C,R,s,y0,rS){upload();gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,g.tex);target(C,R);common(g.pg,h);for(const[k,v]of[['s',s],['y0',y0],['ix',IX],['rS',rS]])gl.uniform1f(gl.getUniformLocation(g.pg,k),v);
+    setDrift(d){drift=d},
+    grid(h,C,R,s,y0,rS){upload();gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,g.tex);target(C,R);common(g.pg,h);for(const[k,v]of[['s',s],['y0',y0],['ix',IX],['rS',rS]])gl.uniform1f(gl.getUniformLocation(g.pg,k),v);setDr(g.pg);
       gl.drawArrays(gl.TRIANGLES,0,3);return read(C,R,C*R)}};
 }
 
@@ -198,7 +209,10 @@ function fitLine(p){
     if(pass===1)return[nx,ny,c];const q=p.filter(([x,y])=>Math.abs(nx*x+ny*y-c)<1.5);if(q.length>=6)p=q}
 }
 function meet(a,b){const d=a[0]*b[1]-a[1]*b[0];if(Math.abs(d)<1e-9)return null;return[(a[2]*b[1]-a[1]*b[2])/d,(a[0]*b[2]-a[2]*b[0])/d]}
-const mapH=(h,u,v)=>{const w=h[6]*u+h[7]*v+1;return[(h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w]};
+/* lens bend model: ideal = c + (seen - c)(1 + k1 r^2); mapping goes ideal -> seen */
+const toSeen=(d,x,y)=>{if(!d||!d.k1)return[x,y];const ix=(x-d.cx)/d.rn,iy=(y-d.cy)/d.rn;let ox=ix,oy=iy;for(let i=0;i<5;i++){const f=1+d.k1*(ox*ox+oy*oy);ox=ix/f;oy=iy/f}return[d.cx+ox*d.rn,d.cy+oy*d.rn]};
+const toIdeal=(d,x,y)=>{if(!d||!d.k1)return[x,y];const ox=(x-d.cx)/d.rn,oy=(y-d.cy)/d.rn,f=1+d.k1*(ox*ox+oy*oy);return[d.cx+ox*f*d.rn,d.cy+oy*f*d.rn]};
+const mapH=(h,u,v)=>{const w=h[6]*u+h[7]*v+1;return toSeen(h.dist,(h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w)};
 
 function locate(src){
   const{V,sw,sh,fx,fy}=src.small,hist=new Uint32Array(256);for(const v of V)hist[v]++;
@@ -222,7 +236,7 @@ function locate(src){
   let cs=pick.c.map(([x,y])=>[(x+.5)*fx,(y+.5)*fy]);
   /* refine each border edge at full resolution */
   const codeW=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1]),ringPx=codeW*T/W0;
-  const D=Math.min(Math.max(4,1.5*fx+2),ringPx*0.8),NP=28,steps=[];for(let s=-D;s<=D+1e-6;s+=0.5)steps.push(s);
+  const D=Math.min(Math.max(4,3*fx+4),ringPx*0.8),NP=28,steps=[];for(let s=-D;s<=D+1e-6;s+=0.5)steps.push(s);
   const pts=new Float32Array(4*NP*steps.length*2),meta=[];let q=0;
   for(let k=0;k<4;k++){const a=cs[k],b=cs[(k+1)%4],len=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/len,dy=(b[1]-a[1])/len,nx=dy,ny=-dx;
     for(let j=0;j<NP;j++){const t=0.1+0.8*j/(NP-1),px=a[0]+t*(b[0]-a[0]),py=a[1]+t*(b[1]-a[1]);meta.push([k,px,py,nx,ny]);
@@ -232,14 +246,40 @@ function locate(src){
     const vv=i=>{const z=3*(o+i);return Math.max(rgb[z],rgb[z+1],rgb[z+2])};
     for(let i=1;i<steps.length;i++){const a=vv(i-1),b=vv(i);if(a<=thr&&b>thr){const h=steps[i-1]+0.5*(thr-a)/((b-a)||1);if(hit===null||Math.abs(h)<Math.abs(hit))hit=h}}
     if(hit!==null)side[k].push([px+hit*nx,py+hit*ny])}
-  const lines=side.map(fitLine);
-  if(lines.every(Boolean)){const nc=[];for(let k=0;k<4;k++){const p=meet(lines[(k+3)%4],lines[k]);if(!p)break;nc.push(p)}if(nc.length===4)cs=nc}
-  return cs;
+  /* plumb-line lens fix: the border is straight in reality, so find the lens bend that makes its edges straight again */
+  const W=src.W,H=src.H,dist={cx:W/2,cy:H/2,rn:Math.hypot(W/2,H/2),k1:0};
+  const cost=k=>{const d={...dist,k1:k};let e=0;for(const pts of side){if(pts.length<6)return 1e18;const q=pts.map(([x,y])=>toIdeal(d,x,y));let mx=0,my=0;for(const[x,y]of q){mx+=x;my+=y}mx/=q.length;my/=q.length;
+    let sxx=0,sxy=0,syy=0;for(const[x,y]of q){sxx+=(x-mx)**2;sxy+=(x-mx)*(y-my);syy+=(y-my)**2}const tr=sxx+syy,det=sxx*syy-sxy*sxy;e+=(tr/2-Math.sqrt(Math.max(0,tr*tr/4-det)))/q.length}return e};
+  if(!O().noLens&&side.every(p=>p.length>=10)){let bk=0,bc=cost(0);const c0=bc;for(let k=-0.1;k<=0.1001;k+=0.0025){const c=cost(k);if(c<bc){bc=c;bk=k}}
+    for(let k=bk-0.0025;k<=bk+0.0025;k+=0.0002){const c=cost(k);if(c<bc){bc=c;bk=k}}if(bc<c0*0.7&&Math.abs(bk)>0.0005)dist.k1=bk}
+  const lines=side.map(pts=>fitLine(pts.map(([x,y])=>toIdeal(dist,x,y))));let seen=cs;
+  if(lines.every(Boolean)){const nc=[];for(let k=0;k<4;k++){const p=meet(lines[(k+3)%4],lines[k]);if(!p)break;nc.push(p)}if(nc.length===4){cs=nc;seen=nc.map(([x,y])=>toSeen(dist,x,y))}}
+  return{cs,seen,dist};
 }
 const UNIT=[[0,0],[W0,0],[W0,H0],[0,H0]];
-function readHeaders(src,cs){
+/* local alignment: in a grid of patches, find the small shift that makes the squares sharpest (lens bend, bumps) */
+function estimateDrift(src,h,C,R,s,y0){
+  const PX=Math.max(2,Math.min(12,Math.round(C/50))),PY=Math.max(2,Math.min(8,Math.round(R/50))),B=6,ST=O().dstep??0.2,NS=O().dn??3,offs=[];
+  for(let b=-NS;b<=NS;b++)for(let a=-NS;a<=NS;a++)offs.push([a*ST,b*ST]);
+  const cells=[];for(let py=0;py<PY;py++)for(let px=0;px<PX;px++){const cx=Math.round((px+.5)/PX*C-B/2),cy=Math.round((py+.5)/PY*R-B/2),L=[];
+    for(let r=Math.max(1,cy);r<Math.min(R-1,cy+B);r++)for(let c=Math.max(0,cx);c<Math.min(C,cx+B);c++)L.push([c,r]);cells.push(L)}
+  let np=0;for(const L of cells)np+=L.length*offs.length;const p=new Float32Array(np*2);let q=0;
+  for(const L of cells)for(const[du,dv]of offs)for(const[c,r]of L){const[x,y]=mapH(h,IX+(c+.5+du)*s,y0+(r+.5+dv)*s);p[q++]=x;p[q++]=y}
+  const rgb=src.pts(p),du=new Float32Array(PX*PY),dv=new Float32Array(PX*PY);let k=0;
+  for(let pi=0;pi<cells.length;pi++){const n=cells[pi].length,sc=new Float32Array(offs.length);
+    for(let oi=0;oi<offs.length;oi++){let m=[0,0,0],v=0;const o=k;for(let j=0;j<n;j++)for(let ch=0;ch<3;ch++)m[ch]+=rgb[3*(o+j)+ch];for(let ch=0;ch<3;ch++)m[ch]/=n;
+      for(let j=0;j<n;j++)for(let ch=0;ch<3;ch++){const d=rgb[3*(o+j)+ch]-m[ch];v+=d*d}sc[oi]=v;k+=n}
+    let bi=0;for(let i=1;i<sc.length;i++)if(sc[i]>sc[bi])bi=i;const W=2*NS+1,mid=NS*W+NS;if(sc[bi]<sc[mid]*(O().dgain??1.08))bi=mid;const ax=bi%W,by=(bi/W)|0;
+    const par=(l,c0,r)=>{const den=l-2*c0+r;return den<0?Math.max(-.5,Math.min(.5,0.5*(l-r)/den)):0};
+    du[pi]=(ax-NS+(ax>0&&ax<W-1?par(sc[bi-1],sc[bi],sc[bi+1]):0))*ST;dv[pi]=(by-NS+(by>0&&by<W-1?par(sc[bi-W],sc[bi],sc[bi+W]):0))*ST}
+  const med=a=>{const o=new Float32Array(a.length);for(let y=0;y<PY;y++)for(let x=0;x<PX;x++){const v=[];for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){const xx=x+i,yy=y+j;if(xx>=0&&yy>=0&&xx<PX&&yy<PY)v.push(a[yy*PX+xx])}v.sort((a,b)=>a-b);o[y*PX+x]=v[v.length>>1]}return o};
+  return{PX,PY,C,R,du:med(du),dv:med(dv)};
+}
+function driftAt(d,c,r){const fx=Math.max(0,Math.min(d.PX-1,(c+.5)/d.C*d.PX-.5)),fy=Math.max(0,Math.min(d.PY-1,(r+.5)/d.R*d.PY-.5)),x0=Math.floor(fx),y0=Math.floor(fy),x1=Math.min(d.PX-1,x0+1),y1=Math.min(d.PY-1,y0+1),ax=fx-x0,ay=fy-y0;
+  const L=a=>(a[y0*d.PX+x0]*(1-ax)+a[y0*d.PX+x1]*ax)*(1-ay)+(a[y1*d.PX+x0]*(1-ax)+a[y1*d.PX+x1]*ax)*ay;return[L(d.du),L(d.dv)]}
+function readHeaders(src,loc){const cs=loc.cs;
   for(let rot=0;rot<4;rot++){
-    const h=solveH(UNIT,[0,1,2,3].map(i=>cs[(i+rot)%4]));
+    const h=solveH(UNIT,[0,1,2,3].map(i=>cs[(i+rot)%4]));h.dist=loc.dist;
     const uv=[[12,450],[W0-12,450],[800,12],[800,H0-12],[30,450],[W0-30,450],[400,30],[1200,H0-30]];
     for(let i=0;i<HN;i++)uv.push([IX+(i+.5)*HS,IY+HS/2]);for(let i=0;i<HN;i++)uv.push([IX+(i+.5)*HS,IY+IH-HS/2]);
     const p=new Float32Array(uv.length*2);uv.forEach(([u,v],i)=>{const[x,y]=mapH(h,u,v);p[2*i]=x;p[2*i+1]=y});
@@ -253,12 +293,13 @@ function readHeaders(src,cs){
 const O=()=>window.__opt||{};
 const PROF={grab:0,upload:0,find:0,read:0,repair:0,n:0};const now=()=>performance.now();
 function decodeFrame(src){
-  const tf=now(),up0=PROF.upload;let cs=locate(src);if(!cs){PROF.find+=now()-tf;return{ok:false,reason:'border'}}
-  const hd=readHeaders(src,cs);PROF.find+=now()-tf-(PROF.upload-up0);if(!hd)return{ok:false,reason:'header',corners:cs};
+  const tf=now(),up0=PROF.upload;const loc=locate(src);if(!loc){PROF.find+=now()-tf;return{ok:false,reason:'border'}}
+  const cs=loc.seen;const hd=readHeaders(src,loc);PROF.find+=now()-tf-(PROF.upload-up0);if(!hd)return{ok:false,reason:'header',corners:cs};
   const tr0=now(),up1=PROF.upload;
   const{h,top,bot}=hd,hdr=top||bot;
   if(top&&bot&&(top.C!==bot.C||top.K!==bot.K||top.ecc!==bot.ecc))return{ok:false,reason:'header',corners:cs};
   const{K,C,R,ecc}=hdr,{s,y0}=geom(C),NB=Math.max(1,Math.min(8,Math.floor(C/(2*K))));
+  const drift=O().noDrift?null:estimateDrift(src,h,C,R,s,y0);src.setDrift(drift);
   const tg=performance.now();const n=R*C;let sym,conf,tg2=tg,lastRefs=null;
   const mkRefs=(topRow,botRow,stride)=>{const refs=[0,1].map(()=>Array.from({length:NB},()=>Array.from({length:K},()=>[0,0,0,0])));
     for(const[ri,arr]of[[0,topRow],[1,botRow]])for(let c=0;c<C;c++){const r=refs[ri][Math.floor(c*NB/C)][c%K];r[0]+=arr[stride*c];r[1]+=arr[stride*c+1];r[2]+=arr[stride*c+2];r[3]++}
@@ -310,9 +351,9 @@ function decodeFrame(src){
   if(qual.length>8&&!O().noGate){const srt=qual.slice().sort((a,b)=>a-b),med=srt[srt.length>>1],cut=med*(O().gate??0.4);
     for(let i=segs.length-1;i>=0;i--)if(qual[i]<cut)segs.splice(i,1)}
   PROF.read+=now()-tr0-(PROF.upload-up1);
-  const pxSq=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1])/W0*IW/C;
+  const pxSq=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1])/W0*IW/C,lensK=loc.dist.k1;
   if(window.__prof){window.__prof.grid+=tg2-tg;window.__prof.cls+=performance.now()-tg2;window.__prof.n++}
-  return{ok:true,pxSq,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
+  return{ok:true,pxSq,lensK,drift,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
 }
 
 /* ================= assembler: combine captures, then real Reed-Solomon ================= */
@@ -339,7 +380,7 @@ function Assembler(){
   return{st,
     add(r,t){st.captures++;if(st.t0===null)st.t0=t;st.t1=t;
       if(!r.ok){if(r.reason==='border')st.noBorder++;else st.noHeader++;return}
-      if(r.torn)st.torn++;st.pxSum=(st.pxSum||0)+r.pxSq;st.pxN=(st.pxN||0)+1;if(st.tOk0===null)st.tOk0=t;st.tOk1=t;st.K=r.K;st.C=r.C;st.R=r.R;st.ecc=r.ecc;
+      if(r.torn)st.torn++;st.pxSum=(st.pxSum||0)+r.pxSq;st.pxN=(st.pxN||0)+1;st.lensSum=(st.lensSum||0)+r.lensK;if(st.tOk0===null)st.tOk0=t;st.tOk1=t;st.K=r.K;st.C=r.C;st.R=r.R;st.ecc=r.ecc;
       for(const[f,row,c0,c1]of r.segs){let m=open.get(f);
         if(!m){if(done.has(f)||f<0)continue;m={K:r.K,C:r.C,R:r.R,ecc:r.ecc,t,soft:new Float32Array(r.R*r.C),sym:new Uint8Array(r.R*r.C),seen:new Uint8Array(r.R*r.C)};open.set(f,m)}
         if(m.C!==r.C||m.K!==r.K||m.ecc!==r.ecc)continue;
@@ -350,7 +391,7 @@ function Assembler(){
     finish(){for(const[f,m]of[...open].sort((a,b)=>a[0]-b[0]))finalize(f,m);open.clear();return this.summary()},
     summary(){const pf=PROF.n||1,timing={grab:PROF.grab/pf,upload:PROF.upload/pf,find:PROF.find/pf,read:PROF.read/pf,repair:PROF.repair/pf};const span=st.maxFrame>=st.minFrame?st.maxFrame-st.minFrame+1:0,dt=Math.max(1e-3,(st.tOk1??0)-(st.tOk0??0)),fps=span>1?(span-1)/dt:0,dur=dt+(fps?1/fps:1/30);
       const p=st.C?plan(st.C,st.K,st.ecc):null;
-      return{...st,timing,pxSq:st.pxN?st.pxSum/st.pxN:0,found:st.captures?(st.captures-st.noBorder)/st.captures:0,span,senderFps:fps,dur,useBps:st.dataOk/dur,rawBps:p?span*p.nbits/8/dur:0,ber:st.bitTot?st.bitErr/st.bitTot:0,nsym:p?p.nsym:0,ok:st.cwOk>0}}};
+      return{...st,timing,pxSq:st.pxN?st.pxSum/st.pxN:0,lensK:st.pxN?st.lensSum/st.pxN:null,found:st.captures?(st.captures-st.noBorder)/st.captures:0,span,senderFps:fps,dur,useBps:st.dataOk/dur,rawBps:p?span*p.nbits/8/dur:0,ber:st.bitTot?st.bitErr/st.bitTot:0,nsym:p?p.nsym:0,ok:st.cwOk>0}}};
 }
 
 /* ================= drivers ================= */
@@ -447,9 +488,14 @@ $('camBtn').onclick=async()=>{
   if(camRun){camRun=false;return}
   resetOut('Asking for the camera…');
   const hiRes=$('camRes').value==='4k',[cw,ch]=hiRes?[3840,2160]:[1920,1080];
-  try{camStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:cw},height:{ideal:ch},frameRate:{ideal:60}}})}
+  const dev=$('camDev').value,base={width:{ideal:cw},height:{ideal:ch},...(dev?{deviceId:{exact:dev}}:{facingMode:{ideal:'environment'}})};
+  /* iPhones only give 60 fps when it is demanded exactly, so ask for that first */
+  try{camStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...base,frameRate:{exact:60}}})}catch(e){camStream=null}
+  if(!camStream)try{camStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...base,frameRate:{ideal:60}}})}
   catch(err){$('status').innerHTML='The camera is blocked here. Open <a href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/#receive" target="_blank" rel="noopener">the Sightline website</a> in your phone\'s browser or use the Android app, or film a video and load it below.';return}
   const v=$('camVid');v.srcObject=camStream;v.hidden=false;await v.play();
+  try{const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'),sel=$('camDev'),cur=sel.value;
+    sel.innerHTML='<option value="">Automatic</option>'+devs.map((d,i)=>`<option value="${d.deviceId.replace(/"/g,'')}">${(d.label||'Camera '+(i+1)).replace(/[<>&"]/g,'')}</option>`).join('');sel.value=cur;$('camDevRow').hidden=devs.length<2}catch(e){}
   const tr=camStream.getVideoTracks()[0];try{await tr.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
   /* short exposure so each camera frame catches one screen frame, not a blur of two */
   let expo='auto';if($('camExp').checked){try{const cap=tr.getCapabilities?tr.getCapabilities():{};if(cap.exposureTime&&cap.exposureMode&&cap.exposureMode.includes('manual')){const want=Math.max(cap.exposureTime.min,Math.min(cap.exposureTime.max,40));await tr.applyConstraints({advanced:[{exposureMode:'manual',exposureTime:want}]});expo=`short (${(want/10).toFixed(1)} ms)`}else expo='auto (this phone does not allow changing it)'}catch(e){expo='auto (change refused)'}}
@@ -480,6 +526,7 @@ function show(r,kind){
   add('Camera frames checked',`${r.captures} (${r.torn} caught mid-change)`);
   add('Border found in',`${Math.round(100*r.found)}% of frames`);
   if(r.pxSq)add('Each square on camera',`${r.pxSq.toFixed(1)} camera pixels wide`);
+  if(r.lensK!=null)add('Lens bend corrected',Math.abs(r.lensK)<0.0005?'none needed':`${(r.lensK*100).toFixed(1)}% at the corners`);
   add('Decode time',`${m.msPerFrame.toFixed(0)} ms per frame${m.gpu?' (graphics chip)':''}`);
   const tm=r.timing;add('Time split (ms)',`grab ${tm.grab.toFixed(0)} · upload ${tm.upload.toFixed(0)} · find ${tm.find.toFixed(0)} · read ${tm.read.toFixed(0)} · repair ${tm.repair.toFixed(0)}`);
   $('resBody').innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
