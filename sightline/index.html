@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="Sightline">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="manifest" href="manifest.webmanifest">
-<title>Sightline speed test</title>
+<title>Sightline</title>
 <meta name="claude:search" content="Sightline speed test: sending data through flashing codes from one screen to a phone camera. One device shows full-screen grids of squares; the phone reads them live or from a filmed video, repairs errors with Reed-Solomon codes and measures real transfer speed. Similar to an animated QR code or optical data link.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&display=swap" rel="stylesheet">
@@ -19,7 +19,7 @@
 <style>header{border-bottom:1px solid var(--line);padding:18px 0}header .wrap{align-items:center;gap:12px;display:flex}header b{font-weight:500}header a{color:var(--mute);margin-left:auto;padding:10px 0;font-size:14px;text-decoration:none}.logo{flex:none;width:36px;height:36px}</style>
 <header><div class="wrap">
 <svg class="logo" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="9" fill="#111214"/><rect x="6" y="6" width="24" height="24" rx="2" fill="#fff"/><rect x="9" y="9" width="6" height="6" fill="#ff4f00"/><rect x="15" y="9" width="6" height="6" fill="#00d4e0"/><rect x="21" y="9" width="6" height="6" fill="#111214"/><rect x="9" y="15" width="6" height="6" fill="#111214"/><rect x="15" y="15" width="6" height="6" fill="#ffd400"/><rect x="21" y="15" width="6" height="6" fill="#e0008a"/><rect x="9" y="21" width="6" height="6" fill="#00d4e0"/><rect x="15" y="21" width="6" height="6" fill="#111214"/><rect x="21" y="21" width="6" height="6" fill="#ff4f00"/></svg>
-<div><b>Sightline</b> <span style="color:var(--mute)">· speed test</span></div>
+<div><b>Sightline</b> <span style="color:var(--mute)">· files over light</span></div>
 <a href="#" id="homeLink">Start over</a>
 </div></header>
 
@@ -41,6 +41,8 @@
 <h1>Sender</h1>
 <div class="grid2">
 <div class="box">
+<div class="row"><label>What to send</label><div class="seg" id="modeSeg"><button data-m="file" aria-pressed="true">A file</button><button data-m="test">Speed test</button></div>
+<div id="fileRow" style="margin-top:10px"><input type="file" id="sendFile" style="max-width:100%;min-height:44px"><div class="hint" id="fileInfo">Pick any file: photo, document, video.</div></div></div>
 <div class="row"><label>Start from how the phone will read it</label><div class="seg" id="preset"><button data-p="2,160,4,1" aria-pressed="true">Easy start</button><button data-p="8,400,2,1">Live camera, 30 fps</button><button data-p="8,400,1,1">Live camera, 60 fps</button><button data-p="8,736,1,2">Live 4K 60 fps + 4K screen</button><button data-p="2,320,2,1">Filmed video, 1080p</button><button data-p="2,560,1,1">Filmed video, 4K 60 fps</button></div><div class="hint">Live camera reading is much faster than a filmed video, because the phone's video compression wrecks fine detail.</div></div>
 <div class="row"><label>Colors</label><div class="seg" id="kSeg"><button data-k="2" aria-pressed="true">2 (black, white)</button><button data-k="4">4 (grays)</button><button data-k="8">8 (colors)</button></div><div class="hint">8 colors is fastest with the live camera. For filmed video use 2: video compression smears color first.</div></div>
 <div class="row"><label for="cols">Squares across: <span id="colsOut">160</span></label><input id="cols" type="range" min="32" max="960" step="8" value="160"><div class="hint" id="cellsOut"></div></div>
@@ -85,6 +87,7 @@
 <div class="hint">Usable speed: data repaired and checked correct</div>
 <div class="big" id="useOut">–</div>
 <table id="resTable"><tbody id="resBody"></tbody></table>
+<div id="fileOut" hidden style="margin-top:16px;padding:14px;border-radius:10px;border:1px solid var(--line)"><div class="hint">Received file</div><div id="fileName" style="font-weight:500;font-size:18px;overflow-wrap:anywhere"></div><div class="hint" id="fileMeta"></div><img id="filePrev" alt="" hidden style="max-width:100%;border-radius:8px;margin-top:10px"><button class="go" id="saveBtn" style="width:100%;margin-top:12px">Save file</button></div>
 <div class="verdict" id="verdict">Results appear here after the video is decoded.</div>
 <button id="copyBtn" style="width:100%;margin-top:14px" disabled>Copy results</button>
 </div>
@@ -92,6 +95,7 @@
 </section>
 
 <script src="rs.js"></script>
+<script src="file.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

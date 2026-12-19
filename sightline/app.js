@@ -23,10 +23,14 @@ function plan(C,K,ecc){
 function prng(seed){let x=(Math.imul(seed+1,2654435761)^0x9E3779B9)>>>0||1;return()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return(x>>>=0)>>>24}}
 /* expected frame content (test data + parity), cached */
 const fcache=new Map();
-function frameContent(frame,C,K,ecc){
-  const key=frame+'|'+C+'|'+K+'|'+ecc;let f=fcache.get(key);if(f)return f;
+/* file mode needs room for the manifest and at least one block */
+const fileOk=(C,K,ecc)=>{const p=plan(C,K,ecc);return p.L>=2&&p.kd[0]>=80&&Math.min(...p.kd.slice(1))>=40};
+function frameContent(frame,C,K,ecc,prov){
+  const key=frame+'|'+C+'|'+K+'|'+ecc+'|'+(prov?prov.id:'t');let f=fcache.get(key);if(f)return f;
   const p=plan(C,K,ecc),rnd=prng(frame),bytes=new Uint8Array(p.NB),cws=[];
-  for(let i=0;i<p.L;i++){const d=new Uint8Array(p.kd[i]);for(let j=0;j<d.length;j++)d[j]=rnd();const par=RS.encode(d,p.nsym);const cw=new Uint8Array(p.lens[i]);cw.set(d);cw.set(par,d.length);cws.push(cw);
+  let lay=null;if(prov){prov._lays=prov._lays||{};const lk=C+'|'+K+'|'+ecc;lay=prov._lays[lk]||(prov._lays[lk]=prov.layout(p))}
+  for(let i=0;i<p.L;i++){const d=new Uint8Array(p.kd[i]);
+    if(lay)d.set(i===0?lay.man:prov.symbol(lay,frame*(p.L-1)+i-1));else for(let j=0;j<d.length;j++)d[j]=rnd();const par=RS.encode(d,p.nsym);const cw=new Uint8Array(p.lens[i]);cw.set(d);cw.set(par,d.length);cws.push(cw);
     for(let j=0;j<cw.length;j++)bytes[i+p.L*j]=cw[j]}
   const sym=new Uint8Array(p.R*C),b=BITS[K];
   for(let c=0;c<C;c++){sym[c]=c%K;sym[(p.R-1)*C+c]=c%K}
@@ -36,22 +40,22 @@ function frameContent(frame,C,K,ecc){
   f={sym,cws,plan:p};if(fcache.size>24)fcache.delete(fcache.keys().next().value);fcache.set(key,f);return f;
 }
 function crc16(bits){let c=0xFFFF;for(const b of bits){const t=((c>>15)&1)^b;c=(c<<1)&0xFFFF;if(t)c^=0x1021}return c}
-function headerBits(frame,C,R,K,ecc){
+function headerBits(frame,C,R,K,ecc,mode){
   const b=[];const put=(v,n)=>{for(let i=n-1;i>=0;i--)b.push((v>>>i)&1)};
-  put(13,4);put(KC[K],2);put(ecc,2);put(C,10);put(R,10);put(frame&0xFFFFF,20);put(crc16(b),16);return b;
+  put(mode?14:13,4);put(KC[K],2);put(ecc,2);put(C,10);put(R,10);put(frame&0xFFFFF,20);put(crc16(b),16);return b;
 }
 function parseHeader(b){
   let p=0;const get=n=>{let v=0;for(let i=0;i<n;i++)v=(v<<1)|b[p++];return v};
-  if(get(4)!==13)return null;const kc=get(2);if(kc>2)return null;const ecc=get(2);
+  const mg=get(4);if(mg!==13&&mg!==14)return null;const kc=get(2);if(kc>2)return null;const ecc=get(2);
   const C=get(10),R=get(10),frame=get(20),crc=get(16);
   if(crc!==crc16(b.slice(0,48)))return null;
   if(C<8||geom(C).R!==R||R<3)return null;
-  return{K:KF[kc],ecc,C,R,frame};
+  return{K:KF[kc],ecc,C,R,frame,mode:mg===14?1:0};
 }
 
 /* ================= sender drawing ================= */
 const off1=document.createElement('canvas'),off2=document.createElement('canvas');
-function renderFrame(ctx,cw,ch,frame,C,K,ecc){
+function renderFrame(ctx,cw,ch,frame,C,K,ecc,prov){
   const{R,s,y0}=geom(C),pal=PAL[K];
   const sc=Math.min(cw/(W0+2*QZ),ch/(H0+2*QZ)),ox=(cw-W0*sc)/2,oy=(ch-H0*sc)/2;
   ctx.imageSmoothingEnabled=false;
@@ -59,14 +63,14 @@ function renderFrame(ctx,cw,ch,frame,C,K,ecc){
   ctx.fillStyle='#fff';ctx.fillRect(ox-QZ*sc,oy-QZ*sc,(W0+2*QZ)*sc,(H0+2*QZ)*sc);
   ctx.fillStyle='#000';ctx.fillRect(ox,oy,W0*sc,H0*sc);
   ctx.fillStyle='#fff';ctx.fillRect(ox+T*sc,oy+T*sc,(W0-2*T)*sc,(H0-2*T)*sc);
-  const hb=headerBits(frame,C,R,K,ecc);
+  const hb=headerBits(frame,C,R,K,ecc,prov?1:0);
   off1.width=HN;off1.height=1;const hc=off1.getContext('2d'),hd=hc.createImageData(HN,1);
   for(let i=0;i<HN;i++){const v=hb[i]?255:0;hd.data.set([v,v,v,255],i*4)}
   hc.putImageData(hd,0,0);
   ctx.drawImage(off1,ox+IX*sc,oy+IY*sc,IW*sc,HS*sc);
   ctx.drawImage(off1,ox+IX*sc,oy+(IY+IH-HS)*sc,IW*sc,HS*sc);
   off2.width=C;off2.height=R;const dc=off2.getContext('2d'),dd=dc.createImageData(C,R),d=dd.data;
-  const{sym}=frameContent(frame,C,K,ecc);
+  const{sym}=frameContent(frame,C,K,ecc,prov);
   for(let i=0;i<sym.length;i++){const q=pal[sym[i]],j=i*4;d[j]=q[0];d[j+1]=q[1];d[j+2]=q[2];d[j+3]=255}
   dc.putImageData(dd,0,0);
   ctx.drawImage(off2,ox+IX*sc,oy+y0*sc,IW*sc,R*s*sc);
@@ -297,7 +301,7 @@ function decodeFrame(src){
   const cs=loc.seen;const hd=readHeaders(src,loc);PROF.find+=now()-tf-(PROF.upload-up0);if(!hd)return{ok:false,reason:'header',corners:cs};
   const tr0=now(),up1=PROF.upload;
   const{h,top,bot}=hd,hdr=top||bot;
-  if(top&&bot&&(top.C!==bot.C||top.K!==bot.K||top.ecc!==bot.ecc))return{ok:false,reason:'header',corners:cs};
+  if(top&&bot&&(top.C!==bot.C||top.K!==bot.K||top.ecc!==bot.ecc||top.mode!==bot.mode))return{ok:false,reason:'header',corners:cs};
   const{K,C,R,ecc}=hdr,{s,y0}=geom(C),NB=Math.max(1,Math.min(8,Math.floor(C/(2*K))));
   const drift=O().noDrift?null:estimateDrift(src,h,C,R,s,y0);src.setDrift(drift);
   const tg=performance.now();const n=R*C;let sym,conf,tg2=tg,lastRefs=null;
@@ -353,18 +357,19 @@ function decodeFrame(src){
   PROF.read+=now()-tr0-(PROF.upload-up1);
   const pxSq=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1])/W0*IW/C,lensK=loc.dist.k1;
   if(window.__prof){window.__prof.grid+=tg2-tg;window.__prof.cls+=performance.now()-tg2;window.__prof.n++}
-  return{ok:true,pxSq,lensK,drift,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
+  return{ok:true,mode:hdr.mode,pxSq,lensK,drift,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
 }
 
 /* ================= assembler: combine captures, then real Reed-Solomon ================= */
 function Assembler(){
+  const rx=SLFile.makeReceiver();
   for(const k in PROF)PROF[k]=0;
-  const open=new Map(),done=new Set(),st={tOk0:null,tOk1:null,captures:0,noBorder:0,noHeader:0,torn:0,frames:0,framesOk:0,cwTotal:0,cwOk:0,cwBad:0,dataOk:0,dataSent:0,bitErr:0,bitTot:0,corrected:0,t0:null,t1:null,K:0,C:0,R:0,ecc:0,maxFrame:-1,minFrame:Infinity};
+  const open=new Map(),done=new Set(),st={bytesRx:0,mode:0,tDone:null,tOk0:null,tOk1:null,captures:0,noBorder:0,noHeader:0,torn:0,frames:0,framesOk:0,cwTotal:0,cwOk:0,cwBad:0,dataOk:0,dataSent:0,bitErr:0,bitTot:0,corrected:0,t0:null,t1:null,K:0,C:0,R:0,ecc:0,maxFrame:-1,minFrame:Infinity};
   function finalize(f,m){const t0r=now();
-    const p=plan(m.C,m.K,m.ecc),exp=frameContent(f,m.C,m.K,m.ecc),b=BITS[m.K],bytes=new Uint8Array(p.NB),bconf=new Float32Array(p.NB).fill(1e9);
+    const p=plan(m.C,m.K,m.ecc),exp=m.mode?null:frameContent(f,m.C,m.K,m.ecc),b=BITS[m.K],bytes=new Uint8Array(p.NB),bconf=new Float32Array(p.NB).fill(1e9);
     for(let i=0;i<p.nCells;i++){const ci=p.cellIdx[i],seen=m.seen[ci];let v,cf;
       if(m.K===2){v=m.soft[ci]>0?1:0;cf=seen?Math.abs(m.soft[ci]):-1}else{v=m.sym[ci];cf=seen?m.soft[ci]:-1}
-      if(seen){st.bitTot+=b;let x=v^exp.sym[ci];while(x){st.bitErr+=x&1;x>>=1}}
+      if(seen&&exp){st.bitTot+=b;let x=v^exp.sym[ci];while(x){st.bitErr+=x&1;x>>=1}}
       for(let k=0;k<b;k++){const bit=i*b+k;if(bit>=p.NB*8)break;const by=bit>>3;if((v>>(b-1-k))&1)bytes[by]|=1<<(7-(bit&7));if(cf<bconf[by])bconf[by]=cf}}
     let allOk=true;
     for(let i=0;i<p.L;i++){const n=p.lens[i],cw=new Uint8Array(n),cfs=new Float32Array(n);for(let j=0;j<n;j++){cw[j]=bytes[i+p.L*j];cfs[j]=bconf[i+p.L*j]}
@@ -374,24 +379,30 @@ function Assembler(){
       const maxE=p.nsym>>1;  /* keep half the repair bytes as a check, so a failed repair is caught instead of returning wrong data */
       for(const ne of[unseen.length,Math.max(unseen.length,p.nsym>>2),Math.max(unseen.length,p.nsym>>1)]){if(ne>maxE)continue;
         const t=cw.slice();res=RS.decode(t,p.nsym,order.slice(0,ne));if(res>=0){best=t;break}}
-      if(res>=0){const good=best.subarray(0,p.kd[i]).every((v,j)=>v===exp.cws[i][j]);if(good){st.cwOk++;st.dataOk+=p.kd[i];st.corrected+=res}else{st.cwBad++;allOk=false}}else allOk=false}
+      if(res>=0&&m.mode){st.cwOk++;st.corrected+=res;st.bytesRx+=n;const d=best.subarray(0,p.kd[i]);
+        if(i===0)rx.manifest(d);else{const P=rx.man?rx.man.P:0;if(P){rx.symbol(f*(p.L-1)+i-1,d.subarray(0,P+2));st.dataOk+=P}}}
+      else if(res>=0){const good=best.subarray(0,p.kd[i]).every((v,j)=>v===exp.cws[i][j]);if(good){st.cwOk++;st.dataOk+=p.kd[i];st.corrected+=res}else{st.cwBad++;allOk=false}}else allOk=false}
     st.frames++;if(allOk)st.framesOk++;PROF.repair+=now()-t0r;
   }
-  return{st,
+  return{st,rx,
     add(r,t){st.captures++;if(st.t0===null)st.t0=t;st.t1=t;
       if(!r.ok){if(r.reason==='border')st.noBorder++;else st.noHeader++;return}
-      if(r.torn)st.torn++;st.pxSum=(st.pxSum||0)+r.pxSq;st.pxN=(st.pxN||0)+1;st.lensSum=(st.lensSum||0)+r.lensK;if(st.tOk0===null)st.tOk0=t;st.tOk1=t;st.K=r.K;st.C=r.C;st.R=r.R;st.ecc=r.ecc;
+      if(r.torn)st.torn++;st.pxSum=(st.pxSum||0)+r.pxSq;st.pxN=(st.pxN||0)+1;st.lensSum=(st.lensSum||0)+r.lensK;if(st.tOk0===null)st.tOk0=t;st.tOk1=t;st.K=r.K;st.C=r.C;st.R=r.R;st.ecc=r.ecc;st.mode=r.mode;
       for(const[f,row,c0,c1]of r.segs){let m=open.get(f);
-        if(!m){if(done.has(f)||f<0)continue;m={K:r.K,C:r.C,R:r.R,ecc:r.ecc,t,soft:new Float32Array(r.R*r.C),sym:new Uint8Array(r.R*r.C),seen:new Uint8Array(r.R*r.C)};open.set(f,m)}
+        if(!m){if(done.has(f)||f<0)continue;m={mode:r.mode,K:r.K,C:r.C,R:r.R,ecc:r.ecc,t,soft:new Float32Array(r.R*r.C),sym:new Uint8Array(r.R*r.C),seen:new Uint8Array(r.R*r.C)};open.set(f,m)}
         if(m.C!==r.C||m.K!==r.K||m.ecc!==r.ecc)continue;
         for(let c=c0+1;c<c1;c++){const i=row*r.C+c;if(r.K===2)m.soft[i]+=r.conf[i];else if(!m.seen[i]||r.conf[i]>m.soft[i]){m.soft[i]=r.conf[i];m.sym[i]=r.sym[i]}m.seen[i]=Math.min(255,m.seen[i]+1)}
         if(f>st.maxFrame)st.maxFrame=f;if(f<st.minFrame)st.minFrame=f}
       for(const[f,m]of open)if(f<st.maxFrame-6){finalize(f,m);open.delete(f);done.add(f)}
+      if(st.mode&&rx.complete&&st.tDone===null)st.tDone=t;
     },
-    finish(){for(const[f,m]of[...open].sort((a,b)=>a[0]-b[0]))finalize(f,m);open.clear();return this.summary()},
+    finish(){for(const[f,m]of[...open].sort((a,b)=>a[0]-b[0]))finalize(f,m);open.clear();if(st.mode&&rx.complete&&st.tDone===null)st.tDone=st.tOk1;return this.summary()},
     summary(){const pf=PROF.n||1,timing={grab:PROF.grab/pf,upload:PROF.upload/pf,find:PROF.find/pf,read:PROF.read/pf,repair:PROF.repair/pf};const span=st.maxFrame>=st.minFrame?st.maxFrame-st.minFrame+1:0,dt=Math.max(1e-3,(st.tOk1??0)-(st.tOk0??0)),fps=span>1?(span-1)/dt:0,dur=dt+(fps?1/fps:1/30);
       const p=st.C?plan(st.C,st.K,st.ecc):null;
-      return{...st,timing,pxSq:st.pxN?st.pxSum/st.pxN:0,lensK:st.pxN?st.lensSum/st.pxN:null,found:st.captures?(st.captures-st.noBorder)/st.captures:0,span,senderFps:fps,dur,useBps:st.dataOk/dur,rawBps:p?span*p.nbits/8/dur:0,ber:st.bitTot?st.bitErr/st.bitTot:0,nsym:p?p.nsym:0,ok:st.cwOk>0}}};
+      const man=rx.man,tFile=st.tDone!=null&&st.tOk0!=null?Math.max(1e-3,st.tDone-st.tOk0+(fps?1/fps:1/30)):null;
+      const fileInfo=st.mode?{name:man?man.name:'',size:man?man.origSize:0,progress:rx.progress,complete:rx.complete,tFile,blocks:man?man.K:0,got:rx.symbols}:null;
+      const useB=st.mode?(tFile&&man?man.origSize/tFile:st.dataOk/dur):st.dataOk/dur;
+      return{...st,fileInfo,timing,pxSq:st.pxN?st.pxSum/st.pxN:0,lensK:st.pxN?st.lensSum/st.pxN:null,found:st.captures?(st.captures-st.noBorder)/st.captures:0,span,senderFps:fps,dur,useBps:useB,rawBps:p?span*p.nbits/8/dur:0,ber:st.bitTot?st.bitErr/st.bitTot:0,nsym:p?p.nsym:0,ok:st.cwOk>0}}};
 }
 
 /* ================= drivers ================= */
@@ -405,7 +416,7 @@ async function decodeVideo(file,onProg,onFrame){
   const url=URL.createObjectURL(file);v.src=url;
   await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error('This browser could not open that video.'))});
   const sc=Math.min(1,3840/Math.max(v.videoWidth,v.videoHeight)),cv=document.createElement('canvas');cv.width=Math.round(v.videoWidth*sc);cv.height=Math.round(v.videoHeight*sc);
-  const cx=cv.getContext('2d',{willReadFrequently:true}),A=Assembler();let ms=0,nf=0,fpsEst=30,lastMT=null;
+  const cx=cv.getContext('2d',{willReadFrequently:true}),A=Assembler();lastA=A;let ms=0,nf=0,fpsEst=30,lastMT=null;
   const step=t=>{const t0=performance.now();const src=frameSource(v,v.videoWidth,v.videoHeight,cx,cv);const r=decodeFrame(src);A.add(r,t);ms+=performance.now()-t0;nf++;onFrame&&onFrame(v,r)};
   if('requestVideoFrameCallback' in v){
     v.playbackRate=1;
@@ -425,7 +436,7 @@ async function feedFrames(urls,fps){
   const A=Assembler(),cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});let ms=0;
   for(let i=0;i<urls.length;i++){const im=new Image();im.src=urls[i];await im.decode();cv.width=im.naturalWidth;cv.height=im.naturalHeight;
     const t0=performance.now();const src=frameSource(im,im.naturalWidth,im.naturalHeight,cx,cv);A.add(decodeFrame(src),i/fps);ms+=performance.now()-t0}
-  const s=A.finish();s.meta={msPerFrame:ms/urls.length,gpu:!!GL&&!O().cpu};return s;
+  const s=A.finish();s.meta={msPerFrame:ms/urls.length,gpu:!!GL&&!O().cpu};if(A.rx.complete){const f=await A.rx.finish();s.fileOk=f.ok;s.fileLen=f.bytes.length}return s;
 }
 window.__core={PAL,renderFrame,decodeFrame,decodeVideo,feedFrames,geom,plan,frameContent,Assembler};
 
@@ -436,17 +447,23 @@ function route(){const hh=location.hash.slice(1);const v=views.includes(hh)?hh:'
 addEventListener('hashchange',route);route();
 document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{location.hash=b.dataset.go});
 $('homeLink').onclick=e=>{e.preventDefault();location.hash=''};
+const fmtSize=n=>n>=1e6?(n/1e6).toFixed(n>=1e7?0:1)+' MB':n>=1e3?(n/1e3).toFixed(n>=1e4?0:1)+' KB':n+' bytes';
 const fmt=Bps=>Bps>=1e6?(Bps/1e6).toFixed(2)+' MB/s':(Bps/1e3).toFixed(Bps<1e4?1:0)+' KB/s';
 
 const pv=$('preview');let pvF=0;
 function drawPv(){const w=pv.clientWidth*devicePixelRatio,hh=pv.clientHeight*devicePixelRatio;if(!w)return;if(pv.width!==w){pv.width=w;pv.height=hh}renderFrame(pv.getContext('2d'),pv.width,pv.height,pvF++,64,2,1)}
 drawPv();if(!matchMedia('(prefers-reduced-motion: reduce)').matches)setInterval(()=>{if(!$('v-home').hidden)drawPv()},450);
 
-let K=2,hz=60;
+let K=2,hz=60,sendMode='file',prov=null,provName='';
+$('modeSeg').onclick=e=>{const b=e.target.closest('button');if(!b)return;sendMode=b.dataset.m;press($('modeSeg'),b);$('fileRow').hidden=sendMode!=='file';upd()};
+$('sendFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;$('fileInfo').textContent='Preparing…';
+  const bytes=new Uint8Array(await f.arrayBuffer());prov=await SLFile.makeSender(bytes,f.name);provName=f.name;upd()};
 const press=(g,b)=>{for(const x of g.children)x.setAttribute('aria-pressed',x===b)};
 $('kSeg').onclick=e=>{const b=e.target.closest('button');if(!b)return;K=+b.dataset.k;press($('kSeg'),b);upd()};
 $('preset').onclick=e=>{const b=e.target.closest('button');if(!b)return;const[k,c,hd,ec]=b.dataset.p.split(',').map(Number);K=k;press($('kSeg'),$('kSeg').querySelector(`[data-k="${k}"]`));$('cols').value=c;$('hold').value=hd;$('ecc').value=ec;press($('preset'),b);upd()};
 function upd(){const C=+$('cols').value,ecc=+$('ecc').value,p=plan(C,K,ecc),fps=hz/+$('hold').value;
+  if(sendMode==='file'){if(!prov)$('fileInfo').textContent='Pick any file: photo, document, video.';else if(!fileOk(C,K,ecc))$('fileInfo').textContent='Too few squares to carry a file. Use at least about 64 across.';
+    else{const lay=prov.layout(p),fr=Math.ceil(lay.K*1.06/(p.L-1)),sec=fr/fps;$('fileInfo').textContent=`${provName} · ${fmtSize(prov.origSize)}${prov.flags&1?` (squeezed to ${fmtSize(prov.data.length)})`:''} · about ${sec<1?sec.toFixed(1):Math.round(sec)} s if every frame is caught`}}
   const pxSq=Math.min(screen.width/(W0+2*QZ),screen.height/(H0+2*QZ))*IW/C*devicePixelRatio;
   $('colsOut').textContent=C;$('cellsOut').textContent=`${C} × ${p.R} squares · ${(p.dataBytes/1000).toFixed(1)} KB of data per frame · each square is about ${pxSq.toFixed(1)} screen pixels`+(pxSq<3?' (too small for this screen)':'');
   $('rateOut').textContent=`Your screen refreshes about ${Math.round(hz)} times a second, so this flashes ${fps.toFixed(fps<10?1:0)} frames a second.`;
@@ -460,9 +477,10 @@ $('startBtn').onclick=async()=>{
   try{await st.requestFullscreen()}catch(e){}
   try{wakeLock=await navigator.wakeLock?.request('screen')}catch(e){}
   const C=+$('cols').value,hold=+$('hold').value,ecc=+$('ecc').value,ctx=c.getContext('2d');
+  const useProv=sendMode==='file'?prov:null;if(sendMode==='file'&&(!prov||!fileOk(C,K,ecc))){st.hidden=true;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{});$('fileInfo').textContent=prov?'Too few squares to carry a file. Use at least about 64 across.':'Pick a file first.';return}
   const fit=()=>{c.width=Math.round(innerWidth*devicePixelRatio);c.height=Math.round(innerHeight*devicePixelRatio)};fit();
   running=true;let tick=0,frame=0;$('stageNote').hidden=false;setTimeout(()=>{$('stageNote').hidden=true},2500);
-  const loop=()=>{if(!running)return;if(c.width!==Math.round(innerWidth*devicePixelRatio))fit();if(tick++%hold===0)renderFrame(ctx,c.width,c.height,frame++,C,K,ecc);requestAnimationFrame(loop)};loop();
+  const loop=()=>{if(!running)return;if(c.width!==Math.round(innerWidth*devicePixelRatio))fit();if(tick++%hold===0)renderFrame(ctx,c.width,c.height,frame++,C,K,ecc,useProv);requestAnimationFrame(loop)};loop();
 };
 function stop(){if(!running)return;running=false;try{wakeLock&&wakeLock.release();wakeLock=null}catch(e){}$('stage').hidden=true;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
 $('stage').onclick=stop;addEventListener('keydown',e=>{if(e.key==='Escape')stop()});
@@ -479,7 +497,7 @@ function resetOut(msg){$('status').textContent=msg;$('prog').style.width='0';$('
 $('vid').onchange=async e=>{
   const file=e.target.files[0];if(!file)return;resetOut('Decoding… keep this page open.');
   let res;try{res=await decodeVideo(file,(p,s)=>{$('prog').style.width=Math.min(100,p*100).toFixed(1)+'%';live(s)},showSeen)}catch(err){$('status').textContent=err.message;return}
-  $('prog').style.width='100%';window.__lastResult=res;show(res,'Video');
+  $('prog').style.width='100%';window.__lastResult=res;show(res,'Video');showFile(lastA);
 };
 function live(s){if(s.ok)$('useOut').innerHTML=fmt(s.useBps).replace(/ (\S+)$/,' <small>$1</small>')}
 /* live camera */
@@ -501,19 +519,36 @@ $('camBtn').onclick=async()=>{
   let expo='auto';if($('camExp').checked){try{const cap=tr.getCapabilities?tr.getCapabilities():{};if(cap.exposureTime&&cap.exposureMode&&cap.exposureMode.includes('manual')){const want=Math.max(cap.exposureTime.min,Math.min(cap.exposureTime.max,40));await tr.applyConstraints({advanced:[{exposureMode:'manual',exposureTime:want}]});expo=`short (${(want/10).toFixed(1)} ms)`}else expo='auto (this phone does not allow changing it)'}catch(e){expo='auto (change refused)'}}
   const set=tr.getSettings?tr.getSettings():{};
   const cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});cv.width=v.videoWidth;cv.height=v.videoHeight;
-  const A=Assembler();camRun=true;$('camBtn').textContent='Stop';$('status').textContent=`Camera on: ${v.videoWidth} × ${v.videoHeight}${set.frameRate?' at '+Math.round(set.frameRate)+' fps':''}. Point it at the sender.`;
+  const A=Assembler();lastA=A;camRun=true;$('camBtn').textContent='Stop';$('status').textContent=`Camera on: ${v.videoWidth} × ${v.videoHeight}${set.frameRate?' at '+Math.round(set.frameRate)+' fps':''}. Point it at the sender.`;
   let busy=false,n=0,ms=0,lastUi=0;const t0=performance.now();
   const cb=(now,m)=>{if(!camRun){finishCam(A,v,{n,ms,set,expo});return}
     if(!busy){busy=true;const a=performance.now();const r=decodeFrame(frameSource(v,v.videoWidth,v.videoHeight,cx,cv));A.add(r,(m&&m.mediaTime)||(now-t0)/1000);ms+=performance.now()-a;n++;showSeen(v,r);busy=false;
-      if(now-lastUi>500){lastUi=now;const s=A.summary();live(s);$('status').textContent=`Live: border found in ${Math.round(100*s.found)}% of frames`+(s.pxSq?` · squares ${s.pxSq.toFixed(1)} camera pixels wide`:'')+` · ${s.frames} frames rebuilt, ${s.framesOk} fully correct · ${(ms/n).toFixed(0)} ms per frame`}}
+      if(A.rx.complete)camRun=false;
+      if(now-lastUi>500){lastUi=now;const s=A.summary();live(s);if(s.fileInfo&&s.fileInfo.name){$('status').textContent=`Receiving ${s.fileInfo.name} (${fmtSize(s.fileInfo.size)}): ${Math.round(100*s.fileInfo.progress)}% · border found in ${Math.round(100*s.found)}% of frames`;$('prog').style.width=(100*s.fileInfo.progress).toFixed(1)+'%'}else $('status').textContent=`Live: border found in ${Math.round(100*s.found)}% of frames`+(s.pxSq?` · squares ${s.pxSq.toFixed(1)} camera pixels wide`:'')+` · ${s.frames} frames rebuilt, ${s.framesOk} fully correct · ${(ms/n).toFixed(0)} ms per frame`}}
     v.requestVideoFrameCallback?v.requestVideoFrameCallback(cb):requestAnimationFrame(t=>cb(t))};
   v.requestVideoFrameCallback?v.requestVideoFrameCallback(cb):requestAnimationFrame(t=>cb(t));
 };
 function finishCam(A,v,x){camStream.getTracks().forEach(t=>t.stop());v.hidden=true;$('camBtn').textContent='Use the camera (live)';
-  const s=A.finish();s.meta={w:v.videoWidth,h:v.videoHeight,dur:s.dur,fps:x.set.frameRate||0,decoded:x.n,msPerFrame:x.ms/Math.max(1,x.n),gpu:!!GL,expo:x.expo};window.__lastResult=s;show(s,'Camera')}
+  const s=A.finish();s.meta={w:v.videoWidth,h:v.videoHeight,dur:s.dur,fps:x.set.frameRate||0,decoded:x.n,msPerFrame:x.ms/Math.max(1,x.n),gpu:!!GL,expo:x.expo};window.__lastResult=s;show(s,'Camera');showFile(A)}
+let lastA=null,lastFile=null;
+async function showFile(A){$('fileOut').hidden=true;if(!A||!A.st.mode)return;const fi=A.summary().fileInfo;
+  if(!A.rx.complete){$('verdict').textContent=fi&&fi.name?`Got ${Math.round(100*fi.progress)}% of ${fi.name}. Keep the camera on the sender a little longer to finish it.`:'A file is being sent, but its details were not read yet. Hold the camera steady on the sender.';return}
+  const r=await A.rx.finish();lastFile=r;$('fileOut').hidden=false;$('fileName').textContent=r.name;
+  $('fileMeta').textContent=`${fmtSize(r.bytes.length)} · ${r.ok?'checked: perfect copy':'check FAILED: the file is damaged'}`+(fi.tFile?` · received in ${fi.tFile.toFixed(1)} s (${fmt(fi.size/fi.tFile)})`:'');
+  const ext=(r.name.split('.').pop()||'').toLowerCase(),img=['jpg','jpeg','png','gif','webp','bmp'].includes(ext);
+  if(img&&r.ok){$('filePrev').src=URL.createObjectURL(new Blob([r.bytes]));$('filePrev').hidden=false}else $('filePrev').hidden=true;
+  $('saveBtn').disabled=!r.ok}
+$('saveBtn').onclick=async()=>{if(!lastFile)return;const{name,bytes}=lastFile;
+  const cap=window.Capacitor;
+  if(cap&&cap.isNativePlatform&&cap.isNativePlatform()&&cap.Plugins&&cap.Plugins.Filesystem){
+    let bin='';for(let i=0;i<bytes.length;i+=32768)bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+32768));
+    try{const w=await cap.Plugins.Filesystem.writeFile({path:name,data:btoa(bin),directory:'CACHE'});await cap.Plugins.Share.share({title:name,files:[w.uri]})}catch(e){$('verdict').textContent='Could not save: '+e.message}
+    return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes]));a.download=name;document.body.append(a);a.click();a.remove()};
 function show(r,kind){
   const m=r.meta,rows=[],add=(a,b)=>rows.push([a,b]);
-  if(r.ok){
+  if(r.fileInfo){const fi=r.fileInfo;add('File',fi.name?`${fi.name} · ${fmtSize(fi.size)}`:'details not read yet');add('Received',fi.complete?`all of it in ${fi.tFile.toFixed(1)} s`:`${Math.round(100*fi.progress)}%`);add('Blocks caught',`${fi.got} for ${fi.blocks} needed`)}
+  if(r.ok&&!r.fileInfo){
     add('Codewords fixed and verified',`${r.cwOk} of ${r.cwTotal}`);
     add('Wrong bits before correction',`${(100*r.ber).toFixed(3)}%`);
     add('Bytes repaired by error correction',r.corrected.toLocaleString());
@@ -534,12 +569,14 @@ function show(r,kind){
   if(!r.ok){$('useOut').textContent='No data';
     v=r.noBorder>r.captures*0.5?'The decoder could not find the black border. Fit the whole code, including its white edge, in the frame and hold steady.':'The border was found, but no data could be repaired. Move closer, steady the phone, use fewer squares, or more error correction.';}
   else{$('useOut').innerHTML=fmt(r.useBps).replace(/ (\S+)$/,' <small>$1</small>');
+    if(r.fileInfo)add('Codewords repaired',`${r.cwOk} of ${r.cwTotal}`);
     const okFrac=r.cwOk/r.cwTotal;
     if(okFrac>0.995&&r.ber<0.002)v='Clean link with room to spare. Push harder: more squares, a faster flash speed, or less error correction.';
     else if(okFrac>0.98)v='Working well. Error correction is fixing almost everything.';
     else if(r.ber>0.03)v='Too many wrong bits for the error correction. Use fewer squares, move closer, or turn up the error correction.';
     else v='Some data was lost. A fountain code would resend it automatically; to lose less, slow the flash speed or add error correction.';}
   $('verdict').textContent=v;$('status').textContent='Done.';
+  $('resBody').innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
   lastText=['Sightline speed test',`Usable speed (verified): ${r.ok?fmt(r.useBps):'none'}`,...rows.map(([a,b])=>`${a}: ${b}`),v].join('\n');
   $('copyBtn').disabled=false;
 }
