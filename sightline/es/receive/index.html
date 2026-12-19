@@ -1,0 +1,166 @@
+<!doctype html>
+<!-- Sightline 3 (modified from Decimen Optical Transfer v0.5.3, https://decimen.app) — (c) 2026 Evan Crawley (Bash Alarmist) — SPDX-License-Identifier: AGPL-3.0-or-later — portions MIT: (c) 2026 Steve Dakh; Emscripten (see NOTICE) — Source of this modified version: https://github.com/charleswishartmartin848-creator/Larder-web/tree/main/sightline-src -->
+<html lang="es" data-i18n-static="es">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- No scale lock here; see the 16px note on the settings controls in style.css. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Decimen Optical Transfer — recibir</title>
+    <meta name="theme-color" content="#070a11" />
+    <link rel="canonical" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/es/receive/" />
+    <link rel="icon" href="../../decimen_logo.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="../../apple-touch-icon.png" />
+    <script type="module" crossorigin src="../../assets/receive-bkEqAVjO.js"></script>
+    <link rel="modulepreload" crossorigin href="../../assets/dialog-Bv0TelWR.js">
+    <link rel="modulepreload" crossorigin href="../../assets/wake-lock-Y9lNpfx7.js">
+    <link rel="stylesheet" crossorigin href="../../assets/dialog-lwSt6g5n.css">
+  <link rel="manifest" href="../../manifest.es.webmanifest">    <link rel="alternate" hreflang="en" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/receive/" />
+    <link rel="alternate" hreflang="es" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/es/receive/" />
+    <link rel="alternate" hreflang="pt-BR" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/pt-br/receive/" />
+    <link rel="alternate" hreflang="fr" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/fr/receive/" />
+    <link rel="alternate" hreflang="de" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/de/receive/" />
+    <link rel="alternate" hreflang="it" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/it/receive/" />
+    <link rel="alternate" hreflang="ru" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/ru/receive/" />
+    <link rel="alternate" hreflang="hi" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/hi/receive/" />
+    <link rel="alternate" hreflang="zh-Hans" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/zh-hans/receive/" />
+    <link rel="alternate" hreflang="ja" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/ja/receive/" />
+    <link rel="alternate" hreflang="ko" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/ko/receive/" />
+    <link rel="alternate" hreflang="ar" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/ar/receive/" />
+    <link rel="alternate" hreflang="x-default" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/receive/" />
+  </head>
+  <body class="receiver-page">
+    <header class="site-header">
+      <a class="brand" href="../"><img class="brand-logo" src="../../icon-192.png" alt="" style="border-radius:22%" />Decimen Optical Transfer</a>
+      <!-- Byte-identical on both tool pages: the standalone build matches it
+           exactly to swap in a mode badge, and main.ts marks the current page. -->
+      <nav class="mode-nav" aria-label="Modo"><a href="../send/">Enviar</a><a href="../receive/">Recibir</a></nav>
+    </header>
+    <main class="receiver-shell">
+      <section class="receiver-primary">
+        <div class="receiver-heading">
+          <div>
+            <p class="eyebrow">Cámara → su dispositivo</p>
+            <h1>Recibir</h1>
+          </div>
+          <div class="hint status-line" id="stats">Listo para escanear una transmisión de archivo o de texto</div>
+        </div>
+        <button id="start">Iniciar cámara</button>
+        <!-- The zone exists so the toast can hang just above the camera box:
+             .preview clips its children (overflow: hidden), this doesn't. -->
+        <div class="preview-zone" id="preview" style="display: none">
+          <!-- Absolutely positioned, so appearing never shifts the layout. -->
+          <div class="no-signal-toast" id="no-signal" role="status" hidden>
+            <span>¿No pasa nada?</span>
+            <button id="no-signal-help" class="text-button" type="button">Ayuda</button>
+            <button id="no-signal-dismiss" class="text-button no-signal-dismiss" type="button">Descartar</button>
+          </div>
+          <div class="preview">
+            <video id="video" muted playsinline></video>
+            <canvas id="detect-overlay" class="detect-overlay" aria-hidden="true"></canvas>
+            <div class="transfer-hud">
+              <div class="progress-status" id="progress-status" style="display: none" aria-live="polite">
+                <strong id="progress-label">0% · 0 fotogramas</strong>
+                <span id="eta-label">Estimando el tiempo…</span>
+              </div>
+              <div
+                class="progress"
+                id="progress"
+                style="display: none"
+                role="progressbar"
+                aria-label="Progreso de recuperación de la transferencia"
+               
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+              ><div id="bar"></div></div>
+            </div>
+          </div>
+        </div>
+        <div id="result"></div>
+        <dialog class="help-dialog" id="no-signal-dialog" aria-labelledby="no-signal-title">
+          <!-- showModal() has to land focus somewhere, and with no autofocus
+               it picks the first button — which iOS paints pre-highlighted.
+               Send it to the title instead; the outline is styled away. -->
+          <h2 id="no-signal-title" tabindex="-1" autofocus>Consejos para solucionar problemas</h2>
+          <!-- Tip list is filled by main.ts so the numbers in it stay tied to
+               the shared send-settings constants. -->
+          <ul id="no-signal-tips"></ul>
+          <button id="no-signal-close" class="secondary-button" type="button">Entendido</button>
+        </dialog>
+        <details class="settings diagnostics" id="diagnostics" style="display: none">
+          <summary>Diagnóstico en vivo</summary>
+          <div class="metrics" id="metrics" style="display: none">
+            <div class="metric"><div class="k">fps de captura</div><div class="v" id="m-cap">—</div></div>
+            <div class="metric"><div class="k">fps de decodificación</div><div class="v amber" id="m-dec">—</div></div>
+            <div class="metric"><div class="k">goodput</div><div class="v amber" id="m-rate">—</div></div>
+            <div class="metric"><div class="k">transcurrido</div><div class="v" id="m-time">—</div></div>
+            <div class="metric"><div class="k">fotogramas nuevos/dup</div><div class="v" id="m-frames">—</div></div>
+            <div class="metric"><div class="k">bloques K</div><div class="v" id="m-k">—</div></div>
+            <div class="metric"><div class="k">long. de bloque</div><div class="v" id="m-block">—</div></div>
+            <div class="metric"><div class="k">transferencia</div><div class="v" id="m-payload">—</div></div>
+          </div>
+        </details>
+        <details class="settings" id="settings">
+          <summary>Ajustes de recepción</summary>
+          <div class="row">
+            <label class="camera-pick"><span>cámara</span>
+              <!-- One option until the camera runs: browsers return blank
+                   device labels before permission is granted, so the real
+                   list is filled by populateCameraOptions() after start. -->
+              <select id="cfg-camera"><option value="" selected>auto</option></select>
+            </label>
+            <label><span>ancho de captura</span>
+              <select id="cfg-width"><option>960</option><option selected>1280</option><option>1920</option><option>2560</option><option>3840</option></select>
+            </label>
+            <label><span>fps de captura</span>
+              <select id="cfg-capfps"><option>30</option><option selected>60</option></select>
+            </label>
+            <label><span>workers de decodificación</span>
+              <!-- No `selected`: main.ts defaults this to the device max after
+                   pruning counts beyond hardwareConcurrency. -->
+              <select id="cfg-workers"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option></select>
+            </label>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="cfg-autoshow" checked />
+            <span>Mostrar los archivos recibidos automáticamente</span>
+          </label>
+          <p class="hint settings-actual" id="camera-actual">Se aplican al iniciar la cámara.</p>
+        </details>
+      </section>
+    </main>
+    <footer class="site-footer">
+      <span class="footer-id">
+        <span>Sightline 3 · built on Decimen Optical Transfer (modified)</span>
+        <span>v0.5.3 · build 5301fc2-dirty · © 2026 Evan Crawley (Bash Alarmist) · <a href="https://github.com/bashalarmistalt/decimen-optical-transfer/blob/main/LICENSE">AGPL-3.0-or-later</a> · <a href="https://github.com/charleswishartmartin848-creator/Larder-web/tree/main/sightline-src">Sightline source</a> · <a class="support-link" href="https://buymeacoffee.com/bashalarmist" target="_blank" rel="noopener noreferrer">♥ apoyar</a></span>
+      </span>
+      <nav class="footer-links" aria-label="Enlaces del proyecto">
+        <a href="https://github.com/bashalarmistalt/decimen-optical-transfer">GitHub</a>
+        <a href="https://github.com/bashalarmistalt/decimen-optical-transfer/releases">Releases</a>
+      </nav>
+    </footer>
+  <script>if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    // Already controlled means this is an update rather than a first visit,
+    // and only then is a reload warranted when the new worker takes over.
+    const wasControlled = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!wasControlled || reloading) return;
+      reloading = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register("../../sw.js", { scope: "../../" }).then((reg) => {
+      const promote = (worker) => worker && worker.postMessage({ type: "SKIP_WAITING" });
+      promote(reg.waiting);
+      reg.addEventListener("updatefound", () => {
+        const next = reg.installing;
+        if (!next) return;
+        next.addEventListener("statechange", () => {
+          if (next.state === "installed") promote(reg.waiting || next);
+        });
+      });
+    });
+  });
+}</script></body>
+</html>
