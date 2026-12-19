@@ -59,7 +59,7 @@ const SLFile=(()=>{
           if(s.left.size===1){const r=s.left.values().next().value;s.left.clear();if(!known[r])queue.push([r,s.p])}}}
     }
     return{
-      get man(){return man},get progress(){return man?nKnown/man.K:0},get symbols(){return syms},get crcBad(){return crcBad},get complete(){return!!man&&nKnown===man.K},
+      get man(){return man},get progress(){return man?(nKnown===man.K?1:Math.min(0.99,Math.max(nKnown,syms)/(man.K*1.05))):0},get symbols(){return syms},get crcBad(){return crcBad},get complete(){return!!man&&nKnown===man.K},
       manifest(b){const m=parseManifest(b);if(!m)return false;if(!man||m.id!==man.id)reset(m);return true},
       symbol(sid,b){if(!man||nKnown===man.K)return;if(b.length<man.P+2)return;const p=b.slice(0,man.P);
         if(((b[man.P]<<8)|b[man.P+1])!==crc16(p)){crcBad++;return}
