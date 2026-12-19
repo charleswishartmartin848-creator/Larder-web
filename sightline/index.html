@@ -75,6 +75,7 @@
 <label style="display:flex;align-items:center;gap:10px;margin-top:10px;font-weight:400"><input type="checkbox" id="camExp" checked style="width:22px;height:22px;accent-color:var(--acc)"> Short exposure (sharper frames, if the phone allows it)</label></div>
 <div class="row" id="camDevRow" hidden style="margin-bottom:12px"><label for="camDev">Which camera</label><select id="camDev" style="width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:0 12px"><option value="">Automatic</option></select><div class="hint">If the picture looks zoomed in or blurry, pick a different camera (some phones pick the zoom lens).</div></div>
 <button class="go" id="camBtn" style="width:100%;margin-bottom:12px">Use the camera (live)</button>
+<div class="hint" style="margin:-4px 0 12px">Fit the whole code, white edge included, in the picture and hold steady. If you see rainbow stripes over the code, tilt the phone a little or move it slightly closer or further away.</div>
 <video id="camVid" playsinline muted hidden style="width:100%;border-radius:10px;background:#000;margin-bottom:12px"></video>
 <label class="drop" for="vid"><b style="font-weight:500">Or load a video you filmed</b><br><span class="hint">MP4 or MOV from the phone's camera app. It stays on this phone; nothing is uploaded.</span><input id="vid" type="file" accept="video/*"></label>
 <div class="bar" aria-hidden="true"><i id="prog"></i></div>

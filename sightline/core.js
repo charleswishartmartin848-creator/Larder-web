@@ -10,27 +10,35 @@ const isTag=(c,C)=>c%TAG===0||c===C-1;
 
 /* frame plan: which cells carry data, how bytes split into Reed-Solomon codewords */
 const plans=new Map();
-function plan(C,K,ecc){
-  const key=C+'|'+K+'|'+ecc;if(plans.has(key))return plans.get(key);
+/* how many column bands the codewords are kept within (newer format): a damaged area (rainbow moire, glare) then only spoils the codewords of its own band */
+const BANDS=C=>1,bandsFor=C=>O().bands??BANDS(C);
+function plan(C,K,ecc,B){B=B||1;
+  const key=C+'|'+K+'|'+ecc+'|'+B;if(plans.has(key))return plans.get(key);
   const{R}=geom(C),dcols=[];for(let c=0;c<C;c++)if(!isTag(c,C))dcols.push(c);
   const nCells=(R-2)*dcols.length,nbits=nCells*BITS[K],NB=nbits>>3,L=Math.max(1,Math.ceil(NB/255)),base=Math.floor(NB/L),extra=NB%L;
   const nsym=Math.min(ECCS[ecc],Math.floor(base/2)),lens=[],kd=[];let dataBytes=0;
   for(let i=0;i<L;i++){const n=base+(i<extra?1:0);lens.push(n);kd.push(n-nsym);dataBytes+=n-nsym}
-  const cellIdx=new Int32Array(nCells);let j=0;for(let r=1;r<R-1;r++)for(const c of dcols)cellIdx[j++]=r*C+c;
-  const p={C,K,ecc,R,nsym,L,lens,kd,NB,nbits,nCells,cellIdx,dataBytes,dcols};plans.set(key,p);return p;
+  const cellIdx=new Int32Array(nCells);let j=0;
+  if(B<=1)for(let r=1;r<R-1;r++)for(const c of dcols)cellIdx[j++]=r*C+c;
+  else for(let g=0;g<B;g++){const d0=Math.floor(g*dcols.length/B),d1=Math.floor((g+1)*dcols.length/B);for(let r=1;r<R-1;r++)for(let d=d0;d<d1;d++)cellIdx[j++]=r*C+dcols[d]}
+  /* where byte j of codeword i sits in the frame's byte stream: interleaved across its group of codewords */
+  const off=new Int32Array(L+1);for(let i=0;i<L;i++)off[i+1]=off[i]+lens[i];const bpos=new Int32Array(NB);
+  const G=Math.max(1,Math.min(B,L));for(let g=0;g<G;g++){const i0=Math.floor(g*L/G),i1=Math.floor((g+1)*L/G),Lg=i1-i0,s0=off[i0];
+    for(let i=i0;i<i1;i++)for(let jj=0;jj<lens[i];jj++)bpos[off[i]+jj]=s0+(i-i0)+Lg*jj}
+  const p={C,K,ecc,R,nsym,L,lens,kd,NB,nbits,nCells,cellIdx,dataBytes,dcols,B,off,bpos};plans.set(key,p);return p;
 }
 function prng(seed){let x=(Math.imul(seed+1,2654435761)^0x9E3779B9)>>>0||1;return()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return(x>>>=0)>>>24}}
 /* expected frame content (test data + parity), cached */
 const fcache=new Map();
 /* file mode needs room for the manifest and at least one block */
-const fileOk=(C,K,ecc)=>{const p=plan(C,K,ecc);return p.L>=2&&p.kd[0]>=80&&Math.min(...p.kd.slice(1))>=40};
-function frameContent(frame,C,K,ecc,prov){
-  const key=frame+'|'+C+'|'+K+'|'+ecc+'|'+(prov?prov.id:'t');let f=fcache.get(key);if(f)return f;
-  const p=plan(C,K,ecc),rnd=prng(frame),bytes=new Uint8Array(p.NB),cws=[];
+const fileOk=(C,K,ecc)=>{const p=plan(C,K,ecc,bandsFor(C));return p.L>=2&&p.kd[0]>=80&&Math.min(...p.kd.slice(1))>=40};
+function frameContent(frame,C,K,ecc,prov,B){B=B||1;
+  const key=frame+'|'+C+'|'+K+'|'+ecc+'|'+B+'|'+(prov?prov.id:'t');let f=fcache.get(key);if(f)return f;
+  const p=plan(C,K,ecc,B),rnd=prng(frame),bytes=new Uint8Array(p.NB),cws=[];
   let lay=null;if(prov){prov._lays=prov._lays||{};const lk=C+'|'+K+'|'+ecc;lay=prov._lays[lk]||(prov._lays[lk]=prov.layout(p))}
   for(let i=0;i<p.L;i++){const d=new Uint8Array(p.kd[i]);
     if(lay)d.set(i===0?lay.man:prov.symbol(lay,frame*(p.L-1)+i-1));else for(let j=0;j<d.length;j++)d[j]=rnd();const par=RS.encode(d,p.nsym);const cw=new Uint8Array(p.lens[i]);cw.set(d);cw.set(par,d.length);cws.push(cw);
-    for(let j=0;j<cw.length;j++)bytes[i+p.L*j]=cw[j]}
+    for(let j=0;j<cw.length;j++)bytes[p.bpos[p.off[i]+j]]=cw[j]}
   const sym=new Uint8Array(p.R*C),b=BITS[K];
   for(let c=0;c<C;c++){sym[c]=c%K;sym[(p.R-1)*C+c]=c%K}
   for(let r=1;r<p.R-1;r++){sym[r*C]=0;}
@@ -39,17 +47,17 @@ function frameContent(frame,C,K,ecc,prov){
   f={sym,cws,plan:p};if(fcache.size>24)fcache.delete(fcache.keys().next().value);fcache.set(key,f);return f;
 }
 function crc16(bits){let c=0xFFFF;for(const b of bits){const t=((c>>15)&1)^b;c=(c<<1)&0xFFFF;if(t)c^=0x1021}return c}
-function headerBits(frame,C,R,K,ecc,mode){
+function headerBits(frame,C,R,K,ecc,mode,B){
   const b=[];const put=(v,n)=>{for(let i=n-1;i>=0;i--)b.push((v>>>i)&1)};
-  put(mode?14:13,4);put(KC[K],2);put(ecc,2);put(C,10);put(R,10);put(frame&0xFFFFF,20);put(crc16(b),16);return b;
+  put(B>1?(mode?12:11):(mode?14:13),4);put(KC[K],2);put(ecc,2);put(C,10);put(R,10);put(frame&0xFFFFF,20);put(crc16(b),16);return b;
 }
 function parseHeader(b){
   let p=0;const get=n=>{let v=0;for(let i=0;i<n;i++)v=(v<<1)|b[p++];return v};
-  const mg=get(4);if(mg!==13&&mg!==14)return null;const kc=get(2);if(kc>2)return null;const ecc=get(2);
+  const mg=get(4);if(mg<11||mg>14)return null;const kc=get(2);if(kc>2)return null;const ecc=get(2);
   const C=get(10),R=get(10),frame=get(20),crc=get(16);
   if(crc!==crc16(b.slice(0,48)))return null;
   if(C<8||geom(C).R!==R||R<3)return null;
-  return{K:KF[kc],ecc,C,R,frame,mode:mg===14?1:0};
+  return{K:KF[kc],ecc,C,R,frame,mode:mg===14||mg===12?1:0,B:mg<=12?bandsFor(C):1};
 }
 
 /* ================= sender drawing ================= */
@@ -62,14 +70,14 @@ function renderFrame(ctx,cw,ch,frame,C,K,ecc,prov){
   ctx.fillStyle='#fff';ctx.fillRect(ox-QZ*sc,oy-QZ*sc,(W0+2*QZ)*sc,(H0+2*QZ)*sc);
   ctx.fillStyle='#000';ctx.fillRect(ox,oy,W0*sc,H0*sc);
   ctx.fillStyle='#fff';ctx.fillRect(ox+T*sc,oy+T*sc,(W0-2*T)*sc,(H0-2*T)*sc);
-  const hb=headerBits(frame,C,R,K,ecc,prov?1:0);
+  const B=bandsFor(C),hb=headerBits(frame,C,R,K,ecc,prov?1:0,B);
   off1.width=HN;off1.height=1;const hc=off1.getContext('2d'),hd=hc.createImageData(HN,1);
   for(let i=0;i<HN;i++){const v=hb[i]?255:0;hd.data.set([v,v,v,255],i*4)}
   hc.putImageData(hd,0,0);
   ctx.drawImage(off1,ox+IX*sc,oy+IY*sc,IW*sc,HS*sc);
   ctx.drawImage(off1,ox+IX*sc,oy+(IY+IH-HS)*sc,IW*sc,HS*sc);
   off2.width=C;off2.height=R;const dc=off2.getContext('2d'),dd=dc.createImageData(C,R),d=dd.data;
-  const{sym}=frameContent(frame,C,K,ecc,prov);
+  const{sym}=frameContent(frame,C,K,ecc,prov,B);
   for(let i=0;i<sym.length;i++){const q=pal[sym[i]],j=i*4;d[j]=q[0];d[j+1]=q[1];d[j+2]=q[2];d[j+3]=255}
   dc.putImageData(dd,0,0);
   ctx.drawImage(off2,ox+IX*sc,oy+y0*sc,IW*sc,R*s*sc);
@@ -221,26 +229,53 @@ const toSeen=(d,x,y)=>{if(!d||!d.k1)return[x,y];const ix=(x-d.cx)/d.rn,iy=(y-d.c
 const toIdeal=(d,x,y)=>{if(!d||!d.k1)return[x,y];const ox=(x-d.cx)/d.rn,oy=(y-d.cy)/d.rn,f=1+d.k1*(ox*ox+oy*oy);return[d.cx+ox*f*d.rn,d.cy+oy*f*d.rn]};
 const mapH=(h,u,v)=>{const w=h[6]*u+h[7]*v+1;return toSeen(h.dist,(h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w)};
 
-function locate(src){
+function findRings(src,withQZ){
   const{V,sw,sh,fx,fy}=src.small,hist=new Uint32Array(256);for(const v of V)hist[v]++;
   let sum=0,tot=sw*sh;for(let i=0;i<256;i++)sum+=i*hist[i];
   let sB=0,wB=0,best=0,thr=128;for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=tot-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,bt=wB*wF*(mB-mF)**2;if(bt>best){best=bt;thr=i}}
-  const lab=new Int32Array(sw*sh),stack=new Int32Array(sw*sh);let nl=0,pick=null;
-  for(let s0=0;s0<sw*sh;s0++){
-    if(lab[s0]||V[s0]>thr)continue;nl++;let sp=0;stack[sp++]=s0;lab[s0]=nl;
-    let cnt=0,x0=sw,x1=0,y0=sh,y1=0,edge=false,tl=[0,0,1e9],tr=[0,0,-1e9],br=[0,0,-1e9],bl=[0,0,1e9];
-    while(sp){const p=stack[--sp],x=p%sw,y=(p/sw)|0;cnt++;
-      if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(!x||!y||x===sw-1||y===sh-1)edge=true;
-      const a=x+y,b=x-y;if(a<tl[2])tl=[x,y,a];if(a>br[2])br=[x,y,a];if(b>tr[2])tr=[x,y,b];if(b<bl[2])bl=[x,y,b];
-      if(x>0&&!lab[p-1]&&V[p-1]<=thr){lab[p-1]=nl;stack[sp++]=p-1}
-      if(x<sw-1&&!lab[p+1]&&V[p+1]<=thr){lab[p+1]=nl;stack[sp++]=p+1}
-      if(y>0&&!lab[p-sw]&&V[p-sw]<=thr){lab[p-sw]=nl;stack[sp++]=p-sw}
-      if(y<sh-1&&!lab[p+sw]&&V[p+sw]<=thr){lab[p+sw]=nl;stack[sp++]=p+sw}}
-    const area=(x1-x0+1)*(y1-y0+1);
-    if(!edge&&area>0.04*sw*sh&&cnt/area<0.45&&(!pick||area>pick.area))pick={area,c:[tl,tr,br,bl]};
-  }
-  if(!pick)return null;
-  let cs=pick.c.map(([x,y])=>[(x+.5)*fx,(y+.5)*fy]);
+  src.small.thr=thr;
+  const lab=new Int32Array(sw*sh),stack=new Int32Array(sw*sh);
+  /* a corner sitting on the image edge was cut off: rebuild it from the other three */
+  /* the corner lies outside the picture: extend the two sides that run into the image edge (through the points where they leave it) until they meet */
+  const fixCut=(c,ex)=>{const bad=c.map(([x,y])=>x<=2||y<=2||x>=sw-3||y>=sh-3);if(O().noPara||bad.filter(Boolean).length!==1)return c;const k=bad.indexOf(true),a=c[(k+3)%4],b=c[(k+1)%4];
+    const[x,y]=c[k],e=x<=2?ex[0]:y<=2?ex[1]:x>=sw-3?ex[2]:ex[3];if(!e||e[0]>e[1])return c;
+    const P=t=>x<=2?[0,t]:y<=2?[t,0]:x>=sw-3?[sw-1,t]:[t,sh-1],p1=P(e[0]),p2=P(e[1]),d=(u,v)=>Math.hypot(u[0]-v[0],u[1]-v[1]);
+    const[ea,eb]=d(a,p1)+d(b,p2)<=d(a,p2)+d(b,p1)?[p1,p2]:[p2,p1];
+    const line=(p,q)=>[q[1]-p[1],p[0]-q[0],(q[1]-p[1])*p[0]+(p[0]-q[0])*p[1]],m=meet(line(a,ea),line(b,eb));
+    if(!m||!isFinite(m[0])||d(m,c[k])>sw)return c;const nc=c.slice();nc[k]=m;return nc};
+  /* label every connected region on one side of the threshold; keep the big, hollow ones (ring-shaped) */
+  const M=new Uint8Array(sw*sh);for(let p=0;p<sw*sh;p++)M[p]=V[p]<=thr?1:0;
+  const blobs=(dark,maxFill)=>{lab.fill(0);let nl=0;const out=[],want=dark?1:0,isIn=p=>M[p]===want;
+    for(let s0=0;s0<sw*sh;s0++){
+      if(lab[s0]||!isIn(s0))continue;nl++;let sp=0;stack[sp++]=s0;lab[s0]=nl;
+      let cnt=0,x0=sw,x1=0,y0=sh,y1=0,ex=[[1e9,-1],[1e9,-1],[1e9,-1],[1e9,-1]],tl=[0,0,1e9],tr=[0,0,-1e9],br=[0,0,-1e9],bl=[0,0,1e9];
+      while(sp){const p=stack[--sp],x=p%sw,y=(p/sw)|0;cnt++;
+        if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+        if(x<=1){ex[0][0]=Math.min(ex[0][0],y);ex[0][1]=Math.max(ex[0][1],y)}if(y<=1){ex[1][0]=Math.min(ex[1][0],x);ex[1][1]=Math.max(ex[1][1],x)}
+        if(x>=sw-2){ex[2][0]=Math.min(ex[2][0],y);ex[2][1]=Math.max(ex[2][1],y)}if(y>=sh-2){ex[3][0]=Math.min(ex[3][0],x);ex[3][1]=Math.max(ex[3][1],x)}
+        const a=x+y,b=x-y;if(a<tl[2])tl=[x,y,a];if(a>br[2])br=[x,y,a];if(b>tr[2])tr=[x,y,b];if(b<bl[2])bl=[x,y,b];
+        if(x>0&&!lab[p-1]&&isIn(p-1)){lab[p-1]=nl;stack[sp++]=p-1}
+        if(x<sw-1&&!lab[p+1]&&isIn(p+1)){lab[p+1]=nl;stack[sp++]=p+1}
+        if(y>0&&!lab[p-sw]&&isIn(p-sw)){lab[p-sw]=nl;stack[sp++]=p-sw}
+        if(y<sh-1&&!lab[p+sw]&&isIn(p+sw)){lab[p+sw]=nl;stack[sp++]=p+sw}}
+      const area=(x1-x0+1)*(y1-y0+1),sides=(x0===0)+(y0===0)+(x1===sw-1)+(y1===sh-1);
+      /* a blob touching 3+ image sides is the room around the screen, not the code; one touching side is fine (part of the code out of view) */
+      if(area>0.04*sw*sh&&cnt/area<maxFill&&sides<(O().edgeOld?1:3))out.push({area,sides,c:fixCut([tl,tr,br,bl],ex).map(([x,y])=>[(x+.5)*fx,(y+.5)*fy])})}
+    return out};
+  /* candidates: dark border rings, and white margins (mapped in to where the border must be); the code is the biggest such shape,
+     smaller ones are clumps of dark squares inside the data */
+  const all=blobs(true,0.45);
+  if(withQZ&&!O().noQZ){const QU=[[-QZ,-QZ],[W0+QZ,-QZ],[W0+QZ,H0+QZ],[-QZ,H0+QZ]];
+    for(const q of blobs(false,0.6)){const hq=solveH(QU,q.c);if(hq.some(v=>!isFinite(v)))continue;
+      all.push({area:q.area,sides:q.sides,qz:1,c:UNIT.map(([u,v])=>{const w=hq[6]*u+hq[7]*v+1;return[(hq[0]*u+hq[1]*v+hq[2])/w,(hq[3]*u+hq[4]*v+hq[5])/w]})})}}
+  /* best: a dark border fully in view that is about as big as the biggest shape (its corners are measured, not rebuilt) */
+  const mx=Math.max(0,...all.map(d=>d.area)),good=d=>!d.qz&&!d.sides&&d.area>=0.5*mx;
+  all.sort(O().oldOrder?((a,b)=>a.sides-b.sides||b.area-a.area):((a,b)=>good(b)-good(a)||b.area-a.area));
+  const cands=all.map(d=>d.c);
+  return cands.slice(0,O().maxCands??3);
+}
+function locate(src,cs0){
+  const thr=src.small.thr,fx=src.small.fx;let cs=cs0;
   /* refine each border edge at full resolution */
   const codeW=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1]),ringPx=codeW*T/W0;
   const D=Math.min(Math.max(4,3*fx+4),ringPx*0.8),NP=28,steps=[];for(let s=-D;s<=D+1e-6;s+=0.5)steps.push(s);
@@ -302,20 +337,31 @@ function readHeaders(src,loc){const cs=loc.cs;
 const O=()=>window.__opt||{};
 const PROF={grab:0,upload:0,find:0,read:0,repair:0,n:0};const now=()=>performance.now();
 function decodeFrame(src){
-  const tf=now(),up0=PROF.upload;const loc=locate(src);if(!loc){PROF.find+=now()-tf;return{ok:false,reason:'border'}}
-  const cs=loc.seen;const hd=readHeaders(src,loc);PROF.find+=now()-tf-(PROF.upload-up0);if(!hd)return{ok:false,reason:'header',corners:cs};
+  let lap=now();const L=k=>{const t=now();const P=window.__prof;if(P)P['t_'+k]=(P['t_'+k]||0)+t-lap;lap=t};
+  const tf=now(),up0=PROF.upload;L('grab');/* quick search first (dark border shapes only); the slower white-margin search only when that finds nothing readable */
+  let loc=null,hd=null;
+  /* the code rarely jumps between camera frames: start from where it was last time, and only search the whole picture if that fails */
+  if(!O().noTrack&&self.__lastCs&&src.W===self.__lastWH){loc=locate(src,self.__lastCs);hd=readHeaders(src,loc);if(!hd)loc=null;L('track')}
+  let rings=hd?[]:findRings(src,!O().qzLazy);L('rings');const tried=new Set(rings.map(c=>c.join()));
+  for(let pass=0;pass<2&&!hd;pass++){if(pass){rings=findRings(src,true).filter(c=>!tried.has(c.join()));L('rings')}
+  for(const rc of rings){loc=locate(src,rc);hd=readHeaders(src,loc);if(hd)break;
+    /* rough start: refine again from the corners the first pass found */
+    if(!O().noRe){loc=locate(src,loc.cs);hd=readHeaders(src,loc);if(hd)break}}}
+  if(!loc){PROF.find+=now()-tf;return{ok:false,reason:'border'}}
+  if(hd&&!O().noRefine2){const l2=locate(src,loc.cs),h2=readHeaders(src,l2);if(h2){loc=l2;hd=h2}}
+  L('header');const cs=loc.seen;self.__lastCs=hd?loc.cs:null;self.__lastWH=src.W;PROF.find+=now()-tf-(PROF.upload-up0);if(!hd)return{ok:false,reason:'header',corners:cs};
   const tr0=now(),up1=PROF.upload;
   const{h,top,bot}=hd,hdr=top||bot;
-  if(top&&bot&&(top.C!==bot.C||top.K!==bot.K||top.ecc!==bot.ecc||top.mode!==bot.mode))return{ok:false,reason:'header',corners:cs};
+  if(top&&bot&&(top.C!==bot.C||top.K!==bot.K||top.ecc!==bot.ecc||top.mode!==bot.mode||top.B!==bot.B))return{ok:false,reason:'header',corners:cs};
   const{K,C,R,ecc}=hdr,{s,y0}=geom(C),NB=Math.max(1,Math.min(8,Math.floor(C/(2*K))));
-  const drift=O().noDrift?null:estimateDrift(src,h,C,R,s,y0);src.setDrift(drift);
+  const drift=O().noDrift?null:estimateDrift(src,h,C,R,s,y0);src.setDrift(drift);L('drift');
   const tg=performance.now();const n=R*C;let sym,conf,tg2=tg,lastRefs=null;
   const mkRefs=(topRow,botRow,stride)=>{const refs=[0,1].map(()=>Array.from({length:NB},()=>Array.from({length:K},()=>[0,0,0,0])));
     for(const[ri,arr]of[[0,topRow],[1,botRow]])for(let c=0;c<C;c++){const r=refs[ri][Math.floor(c*NB/C)][c%K];r[0]+=arr[stride*c];r[1]+=arr[stride*c+1];r[2]+=arr[stride*c+2];r[3]++}
     for(const side of refs)for(const band of side)for(const r of band){r[0]/=r[3]||1;r[1]/=r[3]||1;r[2]/=r[3]||1}lastRefs=refs;return refs};
   if(src.classify&&!O().cpuCls&&O().eq===0){({sym,conf}=src.classify(h,C,R,s,y0,s*(O().rad??0.22),K,NB,(a,b)=>mkRefs(a,b,4),O().betaK??O().beta??0.5,O().mix??0.5));tg2=performance.now()}
   else{
-  const g=src.grid(h,C,R,s,y0,s*(O().rad??0.22));tg2=performance.now();
+  const g=src.grid(h,C,R,s,y0,s*(O().rad??0.22));tg2=performance.now();L('grid');
   /* colour references from the two calibration rows, per column band */
   const refs=[0,1].map(()=>Array.from({length:NB},()=>Array.from({length:K},()=>[0,0,0,0])));
   for(const[ri,row]of[[0,0],[1,R-1]])for(let c=0;c<C;c++){const k=3*(row*C+c),r=refs[ri][Math.floor(c*NB/C)][c%K];r[0]+=g[k];r[1]+=g[k+1];r[2]+=g[k+2];r[3]++}
@@ -332,77 +378,93 @@ function decodeFrame(src){
     const nbr=(i,c,D)=>{let nb=0,nn=0;if(c>0){nb+=D[i-1];nn++}if(c<C-1){nb+=D[i+1];nn++}if(i>=2*C){nb+=D[i-C];nn++}if(i<(R-2)*C){nb+=D[i+C];nn++}return nn?nb/nn-0.5:0};
     let D=sym;for(let it=0;it<2;it++){const D2=new Uint8Array(n);for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,x=(LV[i]-TH[i]-beta*nbr(i,c,D)*SP[i])/SP[i];conf[i]=x;D2[i]=x>0?1:0}D=D2}
     sym.set(D);
-    if(O().eq!==0){
+    L('cls');if(O().eq!==0){
       /* equaliser: learn how much each neighbour's light leaks into a square (from this frame's own data), then subtract it */
       const E=O().eqR??1,taps=[];for(let dy=-E;dy<=E;dy++)for(let dx=-E;dx<=E;dx++)taps.push([dx,dy]);const T=taps.length,m=T+1,ci=taps.findIndex(([a,b])=>!a&&!b);
       const y=new Float32Array(n),X=new Float32Array(n);
       for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c;y[i]=(LV[i]-TH[i])/SP[i];X[i]=sym[i]?1:-1}
       for(let c=0;c<C;c++){X[c]=(c%2)?1:-1;X[(R-1)*C+c]=(c%2)?1:-1}
-      const xa=(r,c)=>r<0||r>=R||c<0||c>=C?0:X[r*C+c];let ok=true;
+      let ok=true;
       /* one leak pattern per region of the code, because focus and alignment differ across the frame */
-      const RX=Math.max(1,Math.min(O().eqRX??4,Math.floor(C/40))),RY=Math.max(1,Math.min(O().eqRY??3,Math.floor(R/30)));
-      const reg=(r,c)=>Math.min(RY-1,Math.floor(r*RY/R))*RX+Math.min(RX-1,Math.floor(c*RX/C));
+      const RX=Math.max(1,Math.min(O().eqRX??4,Math.floor(C/40))),RY=Math.max(1,Math.min(O().eqRY??3,Math.floor(R/30))),NRg=RX*RY;
+      const RG=new Int32Array(n);for(let r=0;r<R;r++)for(let c=0;c<C;c++)RG[r*C+c]=Math.min(RY-1,Math.floor(r*RY/R))*RX+Math.min(RX-1,Math.floor(c*RX/C));
+      /* decisions in a padded grid, so neighbour lookups need no edge checks */
+      const Cp=C+2*E,Xp=new Float32Array((R+2*E)*Cp),OF=new Int32Array(T);for(let j=0;j<T;j++)OF[j]=taps[j][1]*Cp+taps[j][0];
+      const P=(r,c)=>(r+E)*Cp+c+E;for(let r=0;r<R;r++)for(let c=0;c<C;c++)Xp[P(r,c)]=X[r*C+c];
+      const sub=O().eqSub2??2,f=new Float64Array(m);
       for(let it=0;it<(O().eqIt??3)&&ok;it++){
-        const As=Array.from({length:RX*RY},()=>new Float64Array(m*m)),bs=Array.from({length:RX*RY},()=>new Float64Array(m)),f=new Float64Array(m);
-        for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,A=As[reg(r,c)],bv=bs[reg(r,c)];for(let j=0;j<T;j++)f[j]=xa(r+taps[j][1],c+taps[j][0]);f[T]=1;
-          for(let a=0;a<m;a++){const fa=f[a];if(!fa)continue;bv[a]+=fa*y[i];for(let b=a;b<m;b++)A[a*m+b]+=fa*f[b]}}
-        const ks=As.map((A,q)=>{for(let a=0;a<m;a++)for(let b=0;b<a;b++)A[a*m+b]=A[b*m+a];for(let a=0;a<m;a++)A[a*m+a]+=1e-3;return solveLin(A,bs[q],m)});
+        const As=new Float64Array(NRg*m*m),bs=new Float64Array(NRg*m);
+        for(let r=1;r<R-1;r++)for(let c=(r%sub);c<C;c+=sub){const i=r*C+c,q=RG[i],ao=q*m*m,bo=q*m,pb=P(r,c),yi=y[i];for(let j=0;j<T;j++)f[j]=Xp[pb+OF[j]];f[T]=1;
+          for(let a2=0;a2<m;a2++){const fa=f[a2];if(!fa)continue;bs[bo+a2]+=fa*yi;const row=ao+a2*m;for(let b2=a2;b2<m;b2++)As[row+b2]+=fa*f[b2]}}
+        const ks=[];for(let q=0;q<NRg;q++){const A=As.subarray(q*m*m,(q+1)*m*m);for(let a2=0;a2<m;a2++)for(let b2=0;b2<a2;b2++)A[a2*m+b2]=A[b2*m+a2];for(let a2=0;a2<m;a2++)A[a2*m+a2]+=1e-3;ks.push(solveLin(A,bs.subarray(q*m,(q+1)*m),m))}
         if(ks.some(k=>!k||k[ci]<=0.05)){ok=it>0;break}
-        const X2=X.slice();
-        for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,k=ks[reg(r,c)];let z=y[i]-k[T];for(let j=0;j<T;j++)if(j!==ci)z-=k[j]*xa(r+taps[j][1],c+taps[j][0]);z/=k[ci];X2[i]=z>0?1:-1;conf[i]=z}
-        X.set(X2)}
+        const Z=new Float32Array(n);
+        for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,k=ks[RG[i]],pb=P(r,c);let z=y[i]-k[T];for(let j=0;j<T;j++)if(j!==ci)z-=k[j]*Xp[pb+OF[j]];z/=k[ci];Z[i]=z;conf[i]=z}
+        for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,v=Z[i]>0?1:-1;X[i]=v;Xp[P(r,c)]=v}}
       if(ok)for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c;sym[i]=X[i]>0?1:0}
     }
   }else{
     /* nearest calibrated colour, then repeat with each neighbour's blur bleed taken out */
-    const beta=O().betaK??0.5,ref=new Float32Array(n*K*3),mean=new Float32Array(n*3);
-    for(let r=1;r<R-1;r++){const t=r/(R-1);for(let c=0;c<C;c++){const i=r*C+c,bd=Math.floor(c*NB/C);
-      for(let k=0;k<K;k++){const a=refs[0][bd][k],b=refs[1][bd][k];for(let ch=0;ch<3;ch++){const v=a[ch]+(b[ch]-a[ch])*t;ref[(i*K+k)*3+ch]=v;mean[i*3+ch]+=v/K}}}}
-    const cls=(i,adj)=>{let b1=1e12,b2=1e12,bk=0;for(let k=0;k<K;k++){const o=(i*K+k)*3;const dr=g[3*i]-adj[0]-ref[o],dg=g[3*i+1]-adj[1]-ref[o+1],db=g[3*i+2]-adj[2]-ref[o+2],dd=dr*dr+dg*dg+db*db;if(dd<b1){b2=b1;b1=dd;bk=k}else if(dd<b2)b2=dd}sym[i]=bk;conf[i]=Math.sqrt(b2)-Math.sqrt(b1)};
-    const z=[0,0,0];for(let r=1;r<R-1;r++)for(let c=0;c<C;c++)cls(r*C+c,z);
-    for(let it=0;it<(beta?2:0);it++){const prev=sym.slice(),adj=[0,0,0];
-      for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c;adj[0]=adj[1]=adj[2]=0;let nn=0;
-        for(const j of[c>0?i-1:-1,c<C-1?i+1:-1,r>1?i-C:-1,r<R-2?i+C:-1]){if(j<0)continue;const o=(j*K+prev[j])*3;for(let ch=0;ch<3;ch++)adj[ch]+=ref[o+ch]-mean[j*3+ch];nn++}
-        if(nn)for(let ch=0;ch<3;ch++)adj[ch]*=beta/nn;cls(i,adj)}}
-    if(O().eq!==0){
+    const beta=O().betaK??0.5,K3=K*3,RB=new Float32Array(R*NB*K3),MB=new Float32Array(R*NB*3),BD=new Int32Array(C);
+    /* expected colours per row and column band (they only change slowly across the code), not per square */
+    for(let c=0;c<C;c++)BD[c]=Math.floor(c*NB/C);
+    for(let r=1;r<R-1;r++){const t=r/(R-1);for(let bd=0;bd<NB;bd++){const o=(r*NB+bd)*K3,om=(r*NB+bd)*3;
+      for(let k=0;k<K;k++){const a=refs[0][bd][k],b=refs[1][bd][k];for(let ch=0;ch<3;ch++){const v=a[ch]+(b[ch]-a[ch])*t;RB[o+k*3+ch]=v;MB[om+ch]+=v/K}}}}
+    const cls=(i,r,c,a0,a1,a2)=>{const o=(r*NB+BD[c])*K3,v0=g[3*i]-a0,v1=g[3*i+1]-a1,v2=g[3*i+2]-a2;let b1=1e12,b2=1e12,bk=0;
+      for(let k=0;k<K;k++){const p=o+k*3,dr=v0-RB[p],dg=v1-RB[p+1],db=v2-RB[p+2],dd=dr*dr+dg*dg+db*db;if(dd<b1){b2=b1;b1=dd;bk=k}else if(dd<b2)b2=dd}
+      sym[i]=bk;conf[i]=Math.sqrt(b2)-Math.sqrt(b1)};
+    for(let r=1;r<R-1;r++)for(let c=0;c<C;c++)cls(r*C+c,r,c,0,0,0);
+    /* how far neighbour j's colour pulls its neighbours away from neutral */
+    const pull=(j,r,c,prev,out)=>{const o=(r*NB+BD[c])*K3+prev[j]*3,om=(r*NB+BD[c])*3;out[0]+=RB[o]-MB[om];out[1]+=RB[o+1]-MB[om+1];out[2]+=RB[o+2]-MB[om+2]};
+    const ad=new Float32Array(3);
+    for(let it=0;it<(beta?(O().bIt??1):0);it++){const prev=sym.slice();
+      for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c;ad[0]=ad[1]=ad[2]=0;let nn=0;
+        if(c>0){pull(i-1,r,c-1,prev,ad);nn++}if(c<C-1){pull(i+1,r,c+1,prev,ad);nn++}if(r>1){pull(i-C,r-1,c,prev,ad);nn++}if(r<R-2){pull(i+C,r+1,c,prev,ad);nn++}
+        const f=nn?beta/nn:0;cls(i,r,c,ad[0]*f,ad[1]*f,ad[2]*f)}}
+    L('cls');if(O().eq!==0){
       /* colour equaliser: per region, learn how each neighbour's colour (and the square's own) shows up in each camera channel */
       const pal=PAL[K],X=sym.slice(),taps=[[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,-1],[-1,1],[1,1]],T=taps.length,m=3*T+1;
       for(let c=0;c<C;c++){X[c]=c%K;X[(R-1)*C+c]=c%K}
-      const xv=(r,c,ch)=>r<0||r>=R||c<0||c>=C?0:pal[X[r*C+c]][ch]-127.5;
-      const RX=Math.max(1,Math.min(O().eqRX??4,Math.floor(C/40))),RY=Math.max(1,Math.min(O().eqRY??3,Math.floor(R/30)));
-      const reg=(r,c)=>Math.min(RY-1,Math.floor(r*RY/R))*RX+Math.min(RX-1,Math.floor(c*RX/C)),NR=RX*RY,sub=O().eqSub??4;
+      /* padded grid of decisions (-1 = outside the code), so neighbour lookups need no edge checks */
+      const Cp=C+2,Xp=new Int8Array((R+2)*Cp).fill(-1),OF=new Int32Array(T),PC=new Float32Array(K*3);
+      for(let j=0;j<T;j++)OF[j]=taps[j][1]*Cp+taps[j][0];for(let k=0;k<K;k++)for(let ch=0;ch<3;ch++)PC[k*3+ch]=pal[k][ch]-127.5;
+      const P=(r,c)=>(r+1)*Cp+c+1;for(let r=0;r<R;r++)for(let c=0;c<C;c++)Xp[P(r,c)]=X[r*C+c];
+      const RX=Math.max(1,Math.min(O().eqRX??4,Math.floor(C/40))),RY=Math.max(1,Math.min(O().eqRY??3,Math.floor(R/30))),NR=RX*RY,sub=O().eqSub??4;
+      const RG=new Int32Array(n);for(let r=0;r<R;r++)for(let c=0;c<C;c++)RG[r*C+c]=Math.min(RY-1,Math.floor(r*RY/R))*RX+Math.min(RX-1,Math.floor(c*RX/C));
       for(let it=0;it<(O().eqIt8??1);it++){
-        const As=Array.from({length:NR},()=>new Float64Array(m*m)),bs=Array.from({length:NR*3},()=>new Float64Array(m)),f=new Float64Array(m);
-        for(let r=1;r<R-1;r++)for(let c=(r%sub);c<C;c+=sub){const i=r*C+c,q=reg(r,c),A=As[q];let z=0;
-          for(let j=0;j<T;j++)for(let ch=0;ch<3;ch++)f[z++]=xv(r+taps[j][1],c+taps[j][0],ch);f[m-1]=1;
-          for(let a=0;a<m;a++){const fa=f[a];if(!fa)continue;for(let ch=0;ch<3;ch++)bs[q*3+ch][a]+=fa*g[3*i+ch];for(let b=a;b<m;b++)A[a*m+b]+=fa*f[b]}}
+        const As=new Float64Array(NR*m*m),bs=new Float64Array(NR*3*m),f=new Float64Array(m);
+        for(let r=1;r<R-1;r++)for(let c=(r%sub);c<C;c+=sub){const i=r*C+c,q=RG[i],ao=q*m*m,bo=q*3*m,pb=P(r,c),g0=g[3*i],g1=g[3*i+1],g2=g[3*i+2];
+          for(let j=0;j<T;j++){const x=Xp[pb+OF[j]];if(x<0){f[3*j]=f[3*j+1]=f[3*j+2]=0}else{f[3*j]=PC[x*3];f[3*j+1]=PC[x*3+1];f[3*j+2]=PC[x*3+2]}}f[m-1]=1;
+          for(let a=0;a<m;a++){const fa=f[a];if(!fa)continue;bs[bo+a]+=fa*g0;bs[bo+m+a]+=fa*g1;bs[bo+2*m+a]+=fa*g2;const row=ao+a*m;for(let b=a;b<m;b++)As[row+b]+=fa*f[b]}}
         const ks=[];let bad=false;
-        for(let q=0;q<NR;q++){const A=As[q];for(let a=0;a<m;a++)for(let b=0;b<a;b++)A[a*m+b]=A[b*m+a];for(let a=0;a<m;a++)A[a*m+a]+=1;
-          const kq=[0,1,2].map(ch=>solveLin(A,bs[q*3+ch],m));if(kq.some(v=>!v)){bad=true;break}ks.push(kq)}
+        for(let q=0;q<NR;q++){const A=As.subarray(q*m*m,(q+1)*m*m);for(let a=0;a<m;a++)for(let b=0;b<a;b++)A[a*m+b]=A[b*m+a];for(let a=0;a<m;a++)A[a*m+a]+=1;
+          const kq=[0,1,2].map(ch=>solveLin(A,bs.subarray((q*3+ch)*m,(q*3+ch+1)*m),m));if(kq.some(v=>!v)){bad=true;break}ks.push(kq)}
         if(bad)break;
         const X2=X.slice();
         /* per region: what each neighbour colour adds to each camera channel, and where each colour should land */
-        const CT=ks.map(kq=>{const t=new Float32Array(T*K*3);for(let j=1;j<T;j++)for(let kk=0;kk<K;kk++)for(let ch=0;ch<3;ch++){let v=0;for(let c2=0;c2<3;c2++)v+=kq[ch][3*j+c2]*(pal[kk][c2]-127.5);t[(j*K+kk)*3+ch]=v}return t});
-        const PR=ks.map(kq=>{const t=new Float32Array(K*3);for(let kk=0;kk<K;kk++)for(let ch=0;ch<3;ch++){let v=kq[ch][m-1];for(let c2=0;c2<3;c2++)v+=kq[ch][c2]*(pal[kk][c2]-127.5);t[kk*3+ch]=v}return t});
-        for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,q=reg(r,c),ct=CT[q],pr=PR[q];let v0=g[3*i],v1=g[3*i+1],v2=g[3*i+2];
-          for(let j=1;j<T;j++){const rr=r+taps[j][1],cc=c+taps[j][0];if(rr<0||rr>=R||cc<0||cc>=C)continue;const o=(j*K+X[rr*C+cc])*3;v0-=ct[o];v1-=ct[o+1];v2-=ct[o+2]}
+        const CT=ks.map(kq=>{const t=new Float32Array(T*K*3);for(let j=1;j<T;j++)for(let kk=0;kk<K;kk++)for(let ch=0;ch<3;ch++){let v=0;for(let c2=0;c2<3;c2++)v+=kq[ch][3*j+c2]*PC[kk*3+c2];t[(j*K+kk)*3+ch]=v}return t});
+        const PR=ks.map(kq=>{const t=new Float32Array(K*3);for(let kk=0;kk<K;kk++)for(let ch=0;ch<3;ch++){let v=kq[ch][m-1];for(let c2=0;c2<3;c2++)v+=kq[ch][c2]*PC[kk*3+c2];t[kk*3+ch]=v}return t});
+        for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,q=RG[i],ct=CT[q],pr=PR[q],pb=P(r,c);let v0=g[3*i],v1=g[3*i+1],v2=g[3*i+2];
+          for(let j=1;j<T;j++){const x=Xp[pb+OF[j]];if(x<0)continue;const o=(j*K+x)*3;v0-=ct[o];v1-=ct[o+1];v2-=ct[o+2]}
           let b1=1e12,b2=1e12,bk=0;for(let kk=0;kk<K;kk++){const d0=v0-pr[3*kk],d1=v1-pr[3*kk+1],d2=v2-pr[3*kk+2],dd=d0*d0+d1*d1+d2*d2;if(dd<b1){b2=b1;b1=dd;bk=kk}else if(dd<b2)b2=dd}
           X2[i]=bk;conf[i]=Math.sqrt(b2)-Math.sqrt(b1)}
-        X.set(X2)}
+        X.set(X2);for(let r=1;r<R-1;r++)for(let c=0;c<C;c++)Xp[P(r,c)]=X[r*C+c]}
       for(let r=1;r<R-1;r++)for(let c=0;c<C;c++)sym[r*C+c]=X[r*C+c];
     }
   }
   }
+  L('eq');
   /* which frame each segment belongs to, from the black/white tag columns on both sides of it */
   const cands=[top&&top.frame,bot&&bot.frame].filter(v=>v!=null);
   let ambCut=0.3;if(K>2){const all=[];for(let r=1;r<R-1;r+=3)for(let c=1;c<C;c+=3)all.push(conf[r*C+c]);all.sort((a,b)=>a-b);ambCut=0.25*(all[all.length>>1]||1)}
   const segs=[],qual=[];let segAll=0;
   for(let r=1;r<R-1;r++)for(let c0=0;c0<C-1;c0+=TAG){const c1=Math.min(c0+TAG,C-1),tl=sym[r*C+c0]===K-1?1:sym[r*C+c0]===0?0:-1,tr=sym[r*C+c1]===K-1?1:sym[r*C+c1]===0?0:-1;
+    if(!O().noOut){const W=src.W,H=src.H,inside=c=>{const[x,y]=mapH(h,IX+(c+.5)*s,y0+(r+.5)*s);return x>=1&&y>=1&&x<=W-2&&y<=H-2};if(!inside(c0)||!inside(c1))continue}
     segAll++;if(tl<0||tl!==tr)continue;let fr=cands.find(v=>(v&1)===tl);
     if(fr==null)fr=top?top.frame+1:bot.frame-1;
     let q=0,amb=0;for(let c=c0+1;c<c1;c++){const a=Math.abs(conf[r*C+c]);q+=a;if(a<ambCut)amb++}q/=Math.max(1,c1-c0-1);
     /* a strip blended from two screen frames has many squares stuck halfway: drop it */
-    if(!O().noGate&&amb>(O().ambMax??0.22)*(c1-c0-1))continue;
+    if(!O().noGate&&amb>(O().ambMax??(K===2?0.22:0.35))*(c1-c0-1))continue;
     segs.push([fr,r,c0,c1]);qual.push(q)}
   /* drop strips that look blended (caught while the screen was changing): much weaker than this frame's typical strip */
   let floor=K===2?(O().floor??0.25):0;
@@ -412,10 +474,10 @@ function decodeFrame(src){
     for(let i=segs.length-1;i>=0;i--)if(qual[i]<cut)segs.splice(i,1)}
   /* a capture where many strips look blended is unreliable throughout (wrong frame tags too): keep none of it */
   if(!O().noGate&&segs.length<(O().capMin??0.8)*segAll)segs.length=0;
-  PROF.read+=now()-tr0-(PROF.upload-up1);
+  L('seg');PROF.read+=now()-tr0-(PROF.upload-up1);
   const pxSq=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1])/W0*IW/C,lensK=loc.dist.k1;
   if(window.__prof){window.__prof.grid+=tg2-tg;window.__prof.cls+=performance.now()-tg2;window.__prof.n++}
-  return{ok:true,mode:hdr.mode,pxSq,lensK,drift,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
+  return{ok:true,mode:hdr.mode,B:hdr.B,pxSq,lensK,drift,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
 }
 
 /* ================= assembler: combine captures, then real Reed-Solomon ================= */
@@ -424,13 +486,13 @@ function Assembler(lag){lag=lag||6;
   for(const k in PROF)PROF[k]=0;
   const open=new Map(),done=new Set(),st={bytesRx:0,mode:0,tDone:null,tOk0:null,tOk1:null,captures:0,noBorder:0,noHeader:0,torn:0,frames:0,framesOk:0,cwTotal:0,cwOk:0,cwBad:0,dataOk:0,dataSent:0,bitErr:0,bitTot:0,corrected:0,t0:null,t1:null,K:0,C:0,R:0,ecc:0,maxFrame:-1,minFrame:Infinity};
   function finalize(f,m){const t0r=now();
-    const p=plan(m.C,m.K,m.ecc),exp=m.mode?null:frameContent(f,m.C,m.K,m.ecc),b=BITS[m.K],bytes=new Uint8Array(p.NB),bconf=new Float32Array(p.NB).fill(1e9);
+    const p=plan(m.C,m.K,m.ecc,m.B),exp=m.mode?null:frameContent(f,m.C,m.K,m.ecc,null,m.B),b=BITS[m.K],bytes=new Uint8Array(p.NB),bconf=new Float32Array(p.NB).fill(1e9);
     for(let i=0;i<p.nCells;i++){const ci=p.cellIdx[i],seen=m.seen[ci];let v,cf;
       if(m.K===2){v=m.soft[ci]>0?1:0;cf=seen?Math.abs(m.soft[ci]):-1}else{v=m.sym[ci];cf=seen?m.soft[ci]:-1}
       if(seen&&exp){st.bitTot+=b;let x=v^exp.sym[ci];while(x){st.bitErr+=x&1;x>>=1}}
       for(let k=0;k<b;k++){const bit=i*b+k;if(bit>=p.NB*8)break;const by=bit>>3;if((v>>(b-1-k))&1)bytes[by]|=1<<(7-(bit&7));if(cf<bconf[by])bconf[by]=cf}}
     let allOk=true;
-    for(let i=0;i<p.L;i++){const n=p.lens[i],cw=new Uint8Array(n),cfs=new Float32Array(n);for(let j=0;j<n;j++){cw[j]=bytes[i+p.L*j];cfs[j]=bconf[i+p.L*j]}
+    for(let i=0;i<p.L;i++){const n=p.lens[i],cw=new Uint8Array(n),cfs=new Float32Array(n);for(let j=0;j<n;j++){const q=p.bpos[p.off[i]+j];cw[j]=bytes[q];cfs[j]=bconf[q]}
       st.cwTotal++;st.dataSent+=p.kd[i];
       const order=[...Array(n).keys()].sort((a,b)=>cfs[a]-cfs[b]),unseen=order.filter(j=>cfs[j]<0);
       let res=-1,best=null;
@@ -447,8 +509,8 @@ function Assembler(lag){lag=lag||6;
       if(!r.ok){if(r.reason==='border')st.noBorder++;else st.noHeader++;return}
       if(r.torn)st.torn++;st.pxSum=(st.pxSum||0)+r.pxSq;st.pxN=(st.pxN||0)+1;st.lensSum=(st.lensSum||0)+r.lensK;if(st.tOk0===null||t<st.tOk0)st.tOk0=t;if(st.tOk1===null||t>st.tOk1)st.tOk1=t;st.K=r.K;st.C=r.C;st.R=r.R;st.ecc=r.ecc;st.mode=r.mode;
       for(const[f,row,c0,c1]of r.segs){let m=open.get(f);
-        if(!m){if(done.has(f)||f<0)continue;m={mode:r.mode,K:r.K,C:r.C,R:r.R,ecc:r.ecc,t,soft:new Float32Array(r.R*r.C),sym:new Uint8Array(r.R*r.C),seen:new Uint8Array(r.R*r.C)};open.set(f,m)}
-        if(m.C!==r.C||m.K!==r.K||m.ecc!==r.ecc)continue;
+        if(!m){if(done.has(f)||f<0)continue;m={mode:r.mode,K:r.K,C:r.C,R:r.R,ecc:r.ecc,B:r.B||1,t,soft:new Float32Array(r.R*r.C),sym:new Uint8Array(r.R*r.C),seen:new Uint8Array(r.R*r.C)};open.set(f,m)}
+        if(m.C!==r.C||m.K!==r.K||m.ecc!==r.ecc||m.B!==(r.B||1))continue;
         for(let c=c0+1;c<c1;c++){const i=row*r.C+c;if(r.K===2)m.soft[i]+=r.conf[i];else if(!m.seen[i]||r.conf[i]>m.soft[i]){m.soft[i]=r.conf[i];m.sym[i]=r.sym[i]}m.seen[i]=Math.min(255,m.seen[i]+1)}
         if(f>st.maxFrame)st.maxFrame=f;if(f<st.minFrame)st.minFrame=f}
       for(const[f,m]of open)if(f<st.maxFrame-lag){finalize(f,m);open.delete(f);done.add(f)}
@@ -520,5 +582,5 @@ async function feedFramesPool(urls,fps,n){
   const s=A.finish();s.meta={wallMsPerFrame:wall/urls.length,workers:P.size};if(A.rx.complete){const f=await A.rx.finish();s.fileOk=f.ok;s.fileLen=f.bytes.length}return s;
 }
 
-window.__core={DecodePool,feedFramesPool,PAL,renderFrame,decodeFrame,decodeVideo,feedFrames,geom,plan,frameContent,Assembler,frameSource,isTag};
+window.__core={findRings,locate,readHeaders,DecodePool,feedFramesPool,PAL,renderFrame,decodeFrame,decodeVideo,feedFrames,geom,plan,frameContent,Assembler,frameSource,isTag};
 
