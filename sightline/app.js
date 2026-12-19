@@ -1,0 +1,479 @@
+{
+/* ================= layout ================= */
+const W0=1600,H0=900,T=24,G=12,QZ=40;
+const IX=T+G,IY=T+G,IW=W0-2*IX,IH=H0-2*IY;
+const HN=64,HS=IW/HN;
+const DY0=IY+HS+G,DY1=IY+IH-HS-G;
+const PAL={2:[[0,0,0],[255,255,255]],4:[[0,0,0],[85,85,85],[170,170,170],[255,255,255]],8:[[0,0,0],[255,0,0],[0,255,0],[0,0,255],[255,255,0],[255,0,255],[0,255,255],[255,255,255]]};
+const KF=[2,4,8],KC={2:0,4:1,8:2},BITS={2:1,4:2,8:3},ECCS=[16,32,48,64],TAG=32;
+const geom=C=>{const s=IW/C,R=Math.floor((DY1-DY0)/s);return{C,R,s,y0:DY0+((DY1-DY0)-R*s)/2}};
+const isTag=(c,C)=>c%TAG===0||c===C-1;
+
+/* frame plan: which cells carry data, how bytes split into Reed-Solomon codewords */
+const plans=new Map();
+function plan(C,K,ecc){
+  const key=C+'|'+K+'|'+ecc;if(plans.has(key))return plans.get(key);
+  const{R}=geom(C),dcols=[];for(let c=0;c<C;c++)if(!isTag(c,C))dcols.push(c);
+  const nCells=(R-2)*dcols.length,nbits=nCells*BITS[K],NB=nbits>>3,L=Math.max(1,Math.ceil(NB/255)),base=Math.floor(NB/L),extra=NB%L;
+  const nsym=Math.min(ECCS[ecc],Math.floor(base/2)),lens=[],kd=[];let dataBytes=0;
+  for(let i=0;i<L;i++){const n=base+(i<extra?1:0);lens.push(n);kd.push(n-nsym);dataBytes+=n-nsym}
+  const cellIdx=new Int32Array(nCells);let j=0;for(let r=1;r<R-1;r++)for(const c of dcols)cellIdx[j++]=r*C+c;
+  const p={C,K,ecc,R,nsym,L,lens,kd,NB,nbits,nCells,cellIdx,dataBytes,dcols};plans.set(key,p);return p;
+}
+function prng(seed){let x=(Math.imul(seed+1,2654435761)^0x9E3779B9)>>>0||1;return()=>{x^=x<<13;x^=x>>>17;x^=x<<5;return(x>>>=0)>>>24}}
+/* expected frame content (test data + parity), cached */
+const fcache=new Map();
+function frameContent(frame,C,K,ecc){
+  const key=frame+'|'+C+'|'+K+'|'+ecc;let f=fcache.get(key);if(f)return f;
+  const p=plan(C,K,ecc),rnd=prng(frame),bytes=new Uint8Array(p.NB),cws=[];
+  for(let i=0;i<p.L;i++){const d=new Uint8Array(p.kd[i]);for(let j=0;j<d.length;j++)d[j]=rnd();const par=RS.encode(d,p.nsym);const cw=new Uint8Array(p.lens[i]);cw.set(d);cw.set(par,d.length);cws.push(cw);
+    for(let j=0;j<cw.length;j++)bytes[i+p.L*j]=cw[j]}
+  const sym=new Uint8Array(p.R*C),b=BITS[K];
+  for(let c=0;c<C;c++){sym[c]=c%K;sym[(p.R-1)*C+c]=c%K}
+  for(let r=1;r<p.R-1;r++){sym[r*C]=0;}
+  for(let r=1;r<p.R-1;r++)for(let c=0;c<C;c++)if(isTag(c,C))sym[r*C+c]=(frame&1)?K-1:0;
+  for(let i=0;i<p.nCells;i++){let v=0;for(let k=0;k<b;k++){const bit=i*b+k;v=(v<<1)|(bit<p.NB*8?(bytes[bit>>3]>>(7-(bit&7)))&1:0)}sym[p.cellIdx[i]]=v}
+  f={sym,cws,plan:p};if(fcache.size>24)fcache.delete(fcache.keys().next().value);fcache.set(key,f);return f;
+}
+function crc16(bits){let c=0xFFFF;for(const b of bits){const t=((c>>15)&1)^b;c=(c<<1)&0xFFFF;if(t)c^=0x1021}return c}
+function headerBits(frame,C,R,K,ecc){
+  const b=[];const put=(v,n)=>{for(let i=n-1;i>=0;i--)b.push((v>>>i)&1)};
+  put(13,4);put(KC[K],2);put(ecc,2);put(C,10);put(R,10);put(frame&0xFFFFF,20);put(crc16(b),16);return b;
+}
+function parseHeader(b){
+  let p=0;const get=n=>{let v=0;for(let i=0;i<n;i++)v=(v<<1)|b[p++];return v};
+  if(get(4)!==13)return null;const kc=get(2);if(kc>2)return null;const ecc=get(2);
+  const C=get(10),R=get(10),frame=get(20),crc=get(16);
+  if(crc!==crc16(b.slice(0,48)))return null;
+  if(C<8||geom(C).R!==R||R<3)return null;
+  return{K:KF[kc],ecc,C,R,frame};
+}
+
+/* ================= sender drawing ================= */
+const off1=document.createElement('canvas'),off2=document.createElement('canvas');
+function renderFrame(ctx,cw,ch,frame,C,K,ecc){
+  const{R,s,y0}=geom(C),pal=PAL[K];
+  const sc=Math.min(cw/(W0+2*QZ),ch/(H0+2*QZ)),ox=(cw-W0*sc)/2,oy=(ch-H0*sc)/2;
+  ctx.imageSmoothingEnabled=false;
+  ctx.fillStyle='#000';ctx.fillRect(0,0,cw,ch);
+  ctx.fillStyle='#fff';ctx.fillRect(ox-QZ*sc,oy-QZ*sc,(W0+2*QZ)*sc,(H0+2*QZ)*sc);
+  ctx.fillStyle='#000';ctx.fillRect(ox,oy,W0*sc,H0*sc);
+  ctx.fillStyle='#fff';ctx.fillRect(ox+T*sc,oy+T*sc,(W0-2*T)*sc,(H0-2*T)*sc);
+  const hb=headerBits(frame,C,R,K,ecc);
+  off1.width=HN;off1.height=1;const hc=off1.getContext('2d'),hd=hc.createImageData(HN,1);
+  for(let i=0;i<HN;i++){const v=hb[i]?255:0;hd.data.set([v,v,v,255],i*4)}
+  hc.putImageData(hd,0,0);
+  ctx.drawImage(off1,ox+IX*sc,oy+IY*sc,IW*sc,HS*sc);
+  ctx.drawImage(off1,ox+IX*sc,oy+(IY+IH-HS)*sc,IW*sc,HS*sc);
+  off2.width=C;off2.height=R;const dc=off2.getContext('2d'),dd=dc.createImageData(C,R),d=dd.data;
+  const{sym}=frameContent(frame,C,K,ecc);
+  for(let i=0;i<sym.length;i++){const q=pal[sym[i]],j=i*4;d[j]=q[0];d[j+1]=q[1];d[j+2]=q[2];d[j+3]=255}
+  dc.putImageData(dd,0,0);
+  ctx.drawImage(off2,ox+IX*sc,oy+y0*sc,IW*sc,R*s*sc);
+}
+
+/* ================= pixel sources ================= */
+const SMALL=480;
+function cpuSource(img){
+  const{data,width:W,height:H}=img,f=Math.max(1,Math.round(W/SMALL)),sw=Math.floor(W/f),sh=Math.floor(H/f),o=f>>1;
+  const V=new Uint8Array(sw*sh);
+  for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){const i=((y*f+o)*W+x*f+o)*4;V[y*sw+x]=Math.max(data[i],data[i+1],data[i+2])}
+  const bil=(x,y,out,k)=>{x=Math.max(0,Math.min(W-1.001,x));y=Math.max(0,Math.min(H-1.001,y));const xi=x|0,yi=y|0,fx=x-xi,fy=y-yi,i=(yi*W+xi)*4,j=i+W*4;
+    for(let c=0;c<3;c++)out[k+c]=(data[i+c]*(1-fx)+data[i+4+c]*fx)*(1-fy)+(data[j+c]*(1-fx)+data[j+4+c]*fx)*fy};
+  return{W,H,small:{V,sw,sh,fx:f,fy:f},
+    pts(p){const n=p.length/2,out=new Float32Array(n*3);for(let i=0;i<n;i++)bil(p[2*i],p[2*i+1],out,3*i);return out},
+    grid(h,C,R,s,y0,rS){const out=new Float32Array(C*R*3),offs=[[0,0],[rS,0],[-rS,0],[0,rS],[0,-rS]],t=new Float32Array(3);
+      for(let r=0;r<R;r++)for(let c=0;c<C;c++){let a=0,b=0,d=0;const u0=IX+(c+.5)*s,v0=y0+(r+.5)*s;
+        for(const[du,dv]of offs){const u=u0+du,v=v0+dv,w=h[6]*u+h[7]*v+1;bil((h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w,t,0);a+=t[0];b+=t[1];d+=t[2]}
+        const k=(r*C+c)*3;out[k]=a/5;out[k+1]=b/5;out[k+2]=d/5}
+      return out}};
+}
+let GL=null;
+function gpuInit(){
+  if(GL!==null)return GL;
+  try{
+    const cv=document.createElement('canvas'),gl=cv.getContext('webgl2',{antialias:false,preserveDrawingBuffer:false});
+    if(!gl)return GL=false;
+    const vs=`#version 300 es
+in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
+    const head=`#version 300 es
+precision highp float;uniform sampler2D img;uniform vec2 sz;uniform vec3 hx,hy,hw;out vec4 o;
+vec3 at(vec2 q){return texture(img,(q+.5)/sz).rgb;}
+vec2 mp(vec2 uv){vec3 a=vec3(uv,1.);return vec2(dot(hx,a),dot(hy,a))/dot(hw,a);}
+`;
+    const fsGrid=head+`uniform float s,y0,ix,rS;void main(){vec2 c=floor(gl_FragCoord.xy);vec2 uv=vec2(ix+(c.x+.5)*s,y0+(c.y+.5)*s);
+vec3 v=at(mp(uv))+at(mp(uv+vec2(rS,0.)))+at(mp(uv-vec2(rS,0.)))+at(mp(uv+vec2(0.,rS)))+at(mp(uv-vec2(0.,rS)));o=vec4(v/5.,1.);}`;
+    const fsPts=head+`uniform highp sampler2D pts;uniform int pw;void main(){ivec2 c=ivec2(gl_FragCoord.xy);vec2 q=texelFetch(pts,c,0).xy;o=vec4(at(q),1.);}`;
+    const fsCls=`#version 300 es
+precision highp float;precision highp int;uniform sampler2D meas,refT,prev;uniform int K,NB,C,R,iter;uniform float beta,mixv;out vec4 o;
+vec3 M(ivec2 p){return texelFetch(meas,p,0).rgb*255.;}
+vec3 REF(int k,int b,float t){return mix(texelFetch(refT,ivec2(k+b*K,0),0).rgb,texelFetch(refT,ivec2(k+b*K,1),0).rgb,t);}
+int PS(ivec2 p){return int(texelFetch(prev,p,0).r*255.+.5);}
+bool ok(ivec2 q){return q.x>=0&&q.x<C&&q.y>=1&&q.y<=R-2;}
+void main(){ivec2 p=ivec2(gl_FragCoord.xy);int c=p.x,r=p.y;if(r<1||r>R-2){o=vec4(0.,.5,0.,1.);return;}
+float t=float(r)/float(R-1);int bd=c*NB/C;vec3 m=M(p);ivec2 nbs[4]=ivec2[4](ivec2(-1,0),ivec2(1,0),ivec2(0,-1),ivec2(0,1));
+if(K==2){float lo=dot(REF(0,bd,t),vec3(1./3.)),hi=dot(REF(1,bd,t),vec3(1./3.)),sp=max(8.,hi-lo),sm=0.,n=0.;
+ for(int dy=-2;dy<=2;dy++)for(int dx=-2;dx<=2;dx++){ivec2 q=p+ivec2(dx,dy);if(ok(q)){sm+=dot(M(q),vec3(1./3.));n+=1.;}}
+ float th=mixv*sm/n+(1.-mixv)*(lo+hi)*.5,nb=0.,nn=0.;
+ if(iter>0)for(int j=0;j<4;j++){ivec2 q=p+nbs[j];if(ok(q)){nb+=float(PS(q));nn+=1.;}}
+ nb=nn>0.?nb/nn-.5:0.;float x=(dot(m,vec3(1./3.))-th-beta*nb*sp)/sp;
+ o=vec4(x>0.?1./255.:0.,clamp(x*40.+128.,0.,255.)/255.,0.,1.);return;}
+vec3 adj=vec3(0.);float nn=0.;
+if(iter>0)for(int j=0;j<4;j++){ivec2 q=p+nbs[j];if(!ok(q))continue;int qb=q.x*NB/C;float qt=float(q.y)/float(R-1);vec3 mn=vec3(0.);
+ for(int k=0;k<8;k++){if(k>=K)break;mn+=REF(k,qb,qt);}adj+=REF(PS(q),qb,qt)-mn/float(K);nn+=1.;}
+if(nn>0.)adj*=beta/nn;vec3 mm=m-adj;float b1=1e12,b2=1e12;int bk=0;
+for(int k=0;k<8;k++){if(k>=K)break;vec3 d=mm-REF(k,bd,t);float dd=dot(d,d);if(dd<b1){b2=b1;b1=dd;bk=k;}else if(dd<b2)b2=dd;}
+o=vec4(float(bk)/255.,clamp((sqrt(b2)-sqrt(b1))*.5,0.,255.)/255.,0.,1.);}`;
+    const mk=(t,src)=>{const sh=gl.createShader(t);gl.shaderSource(sh,src);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(sh));return sh};
+    const prog=fs=>{const pr=gl.createProgram();gl.attachShader(pr,mk(gl.VERTEX_SHADER,vs));gl.attachShader(pr,mk(gl.FRAGMENT_SHADER,fs));gl.bindAttribLocation(pr,0,'p');gl.linkProgram(pr);if(!gl.getProgramParameter(pr,gl.LINK_STATUS))throw new Error('link');return pr};
+    const pg=prog(fsGrid),pp=prog(fsPts),pc=prog(fsCls);
+    const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+    const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
+    for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+    const ptex=gl.createTexture(),otex=gl.createTexture(),fb=gl.createFramebuffer();
+    const sc=document.createElement('canvas'),sx=sc.getContext('2d',{willReadFrequently:true});
+    const mt=()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);for(const k of[gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.NEAREST);return t};
+    GL={gl,pg,pp,pc,tex,ptex,otex,fb,sc,sx,W:0,H:0,meas:mt(),decA:mt(),decB:mt(),refT:mt(),cr:''};return GL;
+  }catch(e){console.warn('WebGL off',e);return GL=false}
+}
+function gpuSource(el,W,H){
+  const g=gpuInit();if(!g)return null;const{gl}=g;
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,g.tex);gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,el);g.W=W;g.H=H;
+  const sw=SMALL,sh=Math.max(1,Math.round(SMALL*H/W));g.sc.width=sw;g.sc.height=sh;g.sx.drawImage(el,0,0,sw,sh);
+  const sd=g.sx.getImageData(0,0,sw,sh).data,V=new Uint8Array(sw*sh);for(let i=0;i<sw*sh;i++)V[i]=Math.max(sd[4*i],sd[4*i+1],sd[4*i+2]);
+  const target=(w,h)=>{gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,g.otex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,g.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,g.otex,0);gl.viewport(0,0,w,h)};
+  const read=(w,h,n)=>{const px=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,px);const out=new Float32Array(n*3);for(let i=0;i<n;i++){out[3*i]=px[4*i];out[3*i+1]=px[4*i+1];out[3*i+2]=px[4*i+2]}gl.bindFramebuffer(gl.FRAMEBUFFER,null);return out};
+  const common=(pr,h)=>{gl.useProgram(pr);gl.uniform1i(gl.getUniformLocation(pr,'img'),0);gl.uniform2f(gl.getUniformLocation(pr,'sz'),W,H);
+    if(h){gl.uniform3f(gl.getUniformLocation(pr,'hx'),h[0],h[1],h[2]);gl.uniform3f(gl.getUniformLocation(pr,'hy'),h[3],h[4],h[5]);gl.uniform3f(gl.getUniformLocation(pr,'hw'),h[6],h[7],1)}};
+  return{W,H,small:{V,sw,sh,fx:W/sw,fy:H/sh},
+    pts(p){const n=p.length/2,pw=Math.min(1024,n),ph=Math.ceil(n/pw),buf=new Float32Array(pw*ph*2);buf.set(p);
+      gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,g.ptex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RG32F,pw,ph,0,gl.RG,gl.FLOAT,buf);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+      target(pw,ph);common(g.pp,null);gl.uniform1i(gl.getUniformLocation(g.pp,'pts'),2);gl.drawArrays(gl.TRIANGLES,0,3);return read(pw,ph,n)},
+    classify(h,C,R,s,y0,rS,K,NB,calib,beta,mixv){
+      /* 1: sample every cell into a texture that stays on the graphics chip */
+      const alloc=(t)=>{gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,C,R,0,gl.RGBA,gl.UNSIGNED_BYTE,null)};
+      if(g.cr!==C+'x'+R){for(const t of[g.meas,g.decA,g.decB])alloc(t);g.cr=C+'x'+R}
+      const into=t=>{gl.bindFramebuffer(gl.FRAMEBUFFER,g.fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);gl.viewport(0,0,C,R)};
+      into(g.meas);common(g.pg,h);for(const[k,v]of[['s',s],['y0',y0],['ix',IX],['rS',rS]])gl.uniform1f(gl.getUniformLocation(g.pg,k),v);gl.drawArrays(gl.TRIANGLES,0,3);
+      /* 2: read only the two calibration rows back, work out the colour references */
+      const row=y=>{const px=new Uint8Array(C*4);gl.readPixels(0,y,C,1,gl.RGBA,gl.UNSIGNED_BYTE,px);return px};
+      const refs=calib(row(0),row(R-1));const rt=new Float32Array(K*NB*2*4);
+      for(let side=0;side<2;side++)for(let b=0;b<NB;b++)for(let k=0;k<K;k++){const o=((side*K*NB)+b*K+k)*4,r=refs[side][b][k];rt[o]=r[0];rt[o+1]=r[1];rt[o+2]=r[2];rt[o+3]=1}
+      gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,g.refT);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,K*NB,2,0,gl.RGBA,gl.FLOAT,rt);
+      /* 3: classify every cell, then twice more with neighbour blur taken out */
+      gl.useProgram(g.pc);const U=(k)=>gl.getUniformLocation(g.pc,k);
+      gl.uniform1i(U('meas'),3);gl.uniform1i(U('refT'),4);gl.uniform1i(U('prev'),5);for(const[k,v]of[['K',K],['NB',NB],['C',C],['R',R]])gl.uniform1i(U(k),v);gl.uniform1f(U('beta'),beta);gl.uniform1f(U('mixv'),mixv);
+      gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,g.meas);
+      let src0=g.decB,dst=g.decA;
+      for(let it=0;it<3;it++){gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,it?src0:g.decB);into(dst);gl.uniform1i(U('iter'),it);gl.drawArrays(gl.TRIANGLES,0,3);
+        gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,null);[src0,dst]=[dst,src0]}
+      into(src0);const px=new Uint8Array(C*R*4);gl.readPixels(0,0,C,R,gl.RGBA,gl.UNSIGNED_BYTE,px);gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      const n=C*R,sym=new Uint8Array(n),conf=new Float32Array(n);
+      for(let i=0;i<n;i++){sym[i]=px[4*i];conf[i]=K===2?(px[4*i+1]-128)/40:px[4*i+1]*2}
+      return{sym,conf}},
+    grid(h,C,R,s,y0,rS){target(C,R);common(g.pg,h);for(const[k,v]of[['s',s],['y0',y0],['ix',IX],['rS',rS]])gl.uniform1f(gl.getUniformLocation(g.pg,k),v);
+      gl.drawArrays(gl.TRIANGLES,0,3);return read(C,R,C*R)}};
+}
+
+/* ================= decoder ================= */
+function solveH(src,dst){
+  const A=[],B=[];
+  for(let i=0;i<4;i++){const[u,v]=src[i],[x,y]=dst[i];A.push([u,v,1,0,0,0,-u*x,-v*x]);B.push(x);A.push([0,0,0,u,v,1,-u*y,-v*y]);B.push(y)}
+  for(let i=0;i<8;i++){let mx=i;for(let r=i+1;r<8;r++)if(Math.abs(A[r][i])>Math.abs(A[mx][i]))mx=r;
+    [A[i],A[mx]]=[A[mx],A[i]];[B[i],B[mx]]=[B[mx],B[i]];
+    for(let r=0;r<8;r++)if(r!==i){const f=A[r][i]/A[i][i];for(let c=i;c<8;c++)A[r][c]-=f*A[i][c];B[r]-=f*B[i]}}
+  const h=B.map((b,i)=>b/A[i][i]);h.push(1);return h;
+}
+function fitLine(p){
+  if(p.length<6)return null;
+  for(let pass=0;pass<2;pass++){let mx=0,my=0;for(const[x,y]of p){mx+=x;my+=y}mx/=p.length;my/=p.length;
+    let sxx=0,sxy=0,syy=0;for(const[x,y]of p){sxx+=(x-mx)**2;sxy+=(x-mx)*(y-my);syy+=(y-my)**2}
+    const th=0.5*Math.atan2(2*sxy,sxx-syy),nx=-Math.sin(th),ny=Math.cos(th),c=nx*mx+ny*my;
+    if(pass===1)return[nx,ny,c];const q=p.filter(([x,y])=>Math.abs(nx*x+ny*y-c)<1.5);if(q.length>=6)p=q}
+}
+function meet(a,b){const d=a[0]*b[1]-a[1]*b[0];if(Math.abs(d)<1e-9)return null;return[(a[2]*b[1]-a[1]*b[2])/d,(a[0]*b[2]-a[2]*b[0])/d]}
+const mapH=(h,u,v)=>{const w=h[6]*u+h[7]*v+1;return[(h[0]*u+h[1]*v+h[2])/w,(h[3]*u+h[4]*v+h[5])/w]};
+
+function locate(src){
+  const{V,sw,sh,fx,fy}=src.small,hist=new Uint32Array(256);for(const v of V)hist[v]++;
+  let sum=0,tot=sw*sh;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let sB=0,wB=0,best=0,thr=128;for(let i=0;i<256;i++){wB+=hist[i];if(!wB)continue;const wF=tot-wB;if(!wF)break;sB+=i*hist[i];const mB=sB/wB,mF=(sum-sB)/wF,bt=wB*wF*(mB-mF)**2;if(bt>best){best=bt;thr=i}}
+  const lab=new Int32Array(sw*sh),stack=new Int32Array(sw*sh);let nl=0,pick=null;
+  for(let s0=0;s0<sw*sh;s0++){
+    if(lab[s0]||V[s0]>thr)continue;nl++;let sp=0;stack[sp++]=s0;lab[s0]=nl;
+    let cnt=0,x0=sw,x1=0,y0=sh,y1=0,edge=false,tl=[0,0,1e9],tr=[0,0,-1e9],br=[0,0,-1e9],bl=[0,0,1e9];
+    while(sp){const p=stack[--sp],x=p%sw,y=(p/sw)|0;cnt++;
+      if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;if(!x||!y||x===sw-1||y===sh-1)edge=true;
+      const a=x+y,b=x-y;if(a<tl[2])tl=[x,y,a];if(a>br[2])br=[x,y,a];if(b>tr[2])tr=[x,y,b];if(b<bl[2])bl=[x,y,b];
+      if(x>0&&!lab[p-1]&&V[p-1]<=thr){lab[p-1]=nl;stack[sp++]=p-1}
+      if(x<sw-1&&!lab[p+1]&&V[p+1]<=thr){lab[p+1]=nl;stack[sp++]=p+1}
+      if(y>0&&!lab[p-sw]&&V[p-sw]<=thr){lab[p-sw]=nl;stack[sp++]=p-sw}
+      if(y<sh-1&&!lab[p+sw]&&V[p+sw]<=thr){lab[p+sw]=nl;stack[sp++]=p+sw}}
+    const area=(x1-x0+1)*(y1-y0+1);
+    if(!edge&&area>0.04*sw*sh&&cnt/area<0.45&&(!pick||area>pick.area))pick={area,c:[tl,tr,br,bl]};
+  }
+  if(!pick)return null;
+  let cs=pick.c.map(([x,y])=>[(x+.5)*fx,(y+.5)*fy]);
+  /* refine each border edge at full resolution */
+  const codeW=Math.hypot(cs[1][0]-cs[0][0],cs[1][1]-cs[0][1]),ringPx=codeW*T/W0;
+  const D=Math.min(Math.max(4,1.5*fx+2),ringPx*0.8),NP=28,steps=[];for(let s=-D;s<=D+1e-6;s+=0.5)steps.push(s);
+  const pts=new Float32Array(4*NP*steps.length*2),meta=[];let q=0;
+  for(let k=0;k<4;k++){const a=cs[k],b=cs[(k+1)%4],len=Math.hypot(b[0]-a[0],b[1]-a[1]),dx=(b[0]-a[0])/len,dy=(b[1]-a[1])/len,nx=dy,ny=-dx;
+    for(let j=0;j<NP;j++){const t=0.1+0.8*j/(NP-1),px=a[0]+t*(b[0]-a[0]),py=a[1]+t*(b[1]-a[1]);meta.push([k,px,py,nx,ny]);
+      for(const s of steps){pts[q++]=px+s*nx;pts[q++]=py+s*ny}}}
+  const rgb=src.pts(pts),side=[[],[],[],[]];
+  for(let m=0;m<meta.length;m++){const[k,px,py,nx,ny]=meta[m],o=m*steps.length;let hit=null;
+    const vv=i=>{const z=3*(o+i);return Math.max(rgb[z],rgb[z+1],rgb[z+2])};
+    for(let i=1;i<steps.length;i++){const a=vv(i-1),b=vv(i);if(a<=thr&&b>thr){const h=steps[i-1]+0.5*(thr-a)/((b-a)||1);if(hit===null||Math.abs(h)<Math.abs(hit))hit=h}}
+    if(hit!==null)side[k].push([px+hit*nx,py+hit*ny])}
+  const lines=side.map(fitLine);
+  if(lines.every(Boolean)){const nc=[];for(let k=0;k<4;k++){const p=meet(lines[(k+3)%4],lines[k]);if(!p)break;nc.push(p)}if(nc.length===4)cs=nc}
+  return cs;
+}
+const UNIT=[[0,0],[W0,0],[W0,H0],[0,H0]];
+function readHeaders(src,cs){
+  for(let rot=0;rot<4;rot++){
+    const h=solveH(UNIT,[0,1,2,3].map(i=>cs[(i+rot)%4]));
+    const uv=[[12,450],[W0-12,450],[800,12],[800,H0-12],[30,450],[W0-30,450],[400,30],[1200,H0-30]];
+    for(let i=0;i<HN;i++)uv.push([IX+(i+.5)*HS,IY+HS/2]);for(let i=0;i<HN;i++)uv.push([IX+(i+.5)*HS,IY+IH-HS/2]);
+    const p=new Float32Array(uv.length*2);uv.forEach(([u,v],i)=>{const[x,y]=mapH(h,u,v);p[2*i]=x;p[2*i+1]=y});
+    const rgb=src.pts(p),L=i=>(rgb[3*i]+rgb[3*i+1]+rgb[3*i+2])/3;
+    const dark=(L(0)+L(1)+L(2)+L(3))/4,lite=(L(4)+L(5)+L(6)+L(7))/4;if(lite-dark<25)continue;
+    const th=(dark+lite)/2,bits=o=>{const b=[];for(let i=0;i<HN;i++)b.push(L(o+i)>th?1:0);return parseHeader(b)};
+    const top=bits(8),bot=bits(8+HN);if(top||bot)return{h,top,bot};
+  }
+  return null;
+}
+const O=()=>window.__opt||{};
+function decodeFrame(src){
+  const cs=locate(src);if(!cs)return{ok:false,reason:'border'};
+  const hd=readHeaders(src,cs);if(!hd)return{ok:false,reason:'header',corners:cs};
+  const{h,top,bot}=hd,hdr=top||bot;
+  if(top&&bot&&(top.C!==bot.C||top.K!==bot.K||top.ecc!==bot.ecc))return{ok:false,reason:'header',corners:cs};
+  const{K,C,R,ecc}=hdr,{s,y0}=geom(C),NB=Math.max(1,Math.min(8,Math.floor(C/(2*K))));
+  const tg=performance.now();const n=R*C;let sym,conf,tg2=tg;
+  const mkRefs=(topRow,botRow,stride)=>{const refs=[0,1].map(()=>Array.from({length:NB},()=>Array.from({length:K},()=>[0,0,0,0])));
+    for(const[ri,arr]of[[0,topRow],[1,botRow]])for(let c=0;c<C;c++){const r=refs[ri][Math.floor(c*NB/C)][c%K];r[0]+=arr[stride*c];r[1]+=arr[stride*c+1];r[2]+=arr[stride*c+2];r[3]++}
+    for(const side of refs)for(const band of side)for(const r of band){r[0]/=r[3]||1;r[1]/=r[3]||1;r[2]/=r[3]||1}return refs};
+  if(src.classify&&!O().cpuCls){({sym,conf}=src.classify(h,C,R,s,y0,s*(O().rad??0.22),K,NB,(a,b)=>mkRefs(a,b,4),O().betaK??O().beta??0.5,O().mix??0.5));tg2=performance.now()}
+  else{
+  const g=src.grid(h,C,R,s,y0,s*(O().rad??0.22));tg2=performance.now();
+  /* colour references from the two calibration rows, per column band */
+  const refs=[0,1].map(()=>Array.from({length:NB},()=>Array.from({length:K},()=>[0,0,0,0])));
+  for(const[ri,row]of[[0,0],[1,R-1]])for(let c=0;c<C;c++){const k=3*(row*C+c),r=refs[ri][Math.floor(c*NB/C)][c%K];r[0]+=g[k];r[1]+=g[k+1];r[2]+=g[k+2];r[3]++}
+  for(const side of refs)for(const band of side)for(const r of band){r[0]/=r[3]||1;r[1]/=r[3]||1;r[2]/=r[3]||1}
+  sym=new Uint8Array(n);conf=new Float32Array(n);
+  if(K===2){
+    const LV=new Float32Array(n),TH=new Float32Array(n),SP=new Float32Array(n),w=O().w??2,mix=O().mix??0.5,beta=O().beta??0.5;
+    for(let i=0;i<n;i++)LV[i]=(g[3*i]+g[3*i+1]+g[3*i+2])/3;
+    const I=new Float64Array((R+1)*(C+1));for(let r=1;r<R-1;r++)for(let c=0;c<C;c++)I[(r+1)*(C+1)+c+1]=LV[r*C+c]+I[r*(C+1)+c+1]+I[(r+1)*(C+1)+c]-I[r*(C+1)+c];
+    for(let r=1;r<R-1;r++){const t=r/(R-1),r0=Math.max(1,r-w),r1=Math.min(R-2,r+w);
+      for(let c=0;c<C;c++){const c0=Math.max(0,c-w),c1=Math.min(C-1,c+w),lm=(I[(r1+1)*(C+1)+c1+1]-I[r0*(C+1)+c1+1]-I[(r1+1)*(C+1)+c0]+I[r0*(C+1)+c0])/((r1-r0+1)*(c1-c0+1));
+        const bd=Math.floor(c*NB/C),a=refs[0][bd],b=refs[1][bd],L3=q=>(q[0]+q[1]+q[2])/3,lo=L3(a[0])*(1-t)+L3(b[0])*t,hi=L3(a[1])*(1-t)+L3(b[1])*t,i=r*C+c;
+        TH[i]=mix*lm+(1-mix)*(lo+hi)/2;SP[i]=Math.max(8,hi-lo);sym[i]=LV[i]>TH[i]?1:0}}
+    const nbr=(i,c,D)=>{let nb=0,nn=0;if(c>0){nb+=D[i-1];nn++}if(c<C-1){nb+=D[i+1];nn++}if(i>=2*C){nb+=D[i-C];nn++}if(i<(R-2)*C){nb+=D[i+C];nn++}return nn?nb/nn-0.5:0};
+    let D=sym;for(let it=0;it<2;it++){const D2=new Uint8Array(n);for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c,x=(LV[i]-TH[i]-beta*nbr(i,c,D)*SP[i])/SP[i];conf[i]=x;D2[i]=x>0?1:0}D=D2}
+    sym.set(D);
+  }else{
+    /* nearest calibrated colour, then repeat with each neighbour's blur bleed taken out */
+    const beta=O().betaK??0.5,ref=new Float32Array(n*K*3),mean=new Float32Array(n*3);
+    for(let r=1;r<R-1;r++){const t=r/(R-1);for(let c=0;c<C;c++){const i=r*C+c,bd=Math.floor(c*NB/C);
+      for(let k=0;k<K;k++){const a=refs[0][bd][k],b=refs[1][bd][k];for(let ch=0;ch<3;ch++){const v=a[ch]+(b[ch]-a[ch])*t;ref[(i*K+k)*3+ch]=v;mean[i*3+ch]+=v/K}}}}
+    const cls=(i,adj)=>{let b1=1e12,b2=1e12,bk=0;for(let k=0;k<K;k++){const o=(i*K+k)*3;const dr=g[3*i]-adj[0]-ref[o],dg=g[3*i+1]-adj[1]-ref[o+1],db=g[3*i+2]-adj[2]-ref[o+2],dd=dr*dr+dg*dg+db*db;if(dd<b1){b2=b1;b1=dd;bk=k}else if(dd<b2)b2=dd}sym[i]=bk;conf[i]=Math.sqrt(b2)-Math.sqrt(b1)};
+    const z=[0,0,0];for(let r=1;r<R-1;r++)for(let c=0;c<C;c++)cls(r*C+c,z);
+    for(let it=0;it<(beta?2:0);it++){const prev=sym.slice(),adj=[0,0,0];
+      for(let r=1;r<R-1;r++)for(let c=0;c<C;c++){const i=r*C+c;adj[0]=adj[1]=adj[2]=0;let nn=0;
+        for(const j of[c>0?i-1:-1,c<C-1?i+1:-1,r>1?i-C:-1,r<R-2?i+C:-1]){if(j<0)continue;const o=(j*K+prev[j])*3;for(let ch=0;ch<3;ch++)adj[ch]+=ref[o+ch]-mean[j*3+ch];nn++}
+        if(nn)for(let ch=0;ch<3;ch++)adj[ch]*=beta/nn;cls(i,adj)}}
+  }
+  }
+  /* which frame each segment belongs to, from the black/white tag columns on both sides of it */
+  const cands=[top&&top.frame,bot&&bot.frame].filter(v=>v!=null);
+  const segs=[];
+  for(let r=1;r<R-1;r++)for(let c0=0;c0<C-1;c0+=TAG){const c1=Math.min(c0+TAG,C-1),tl=sym[r*C+c0]===K-1?1:sym[r*C+c0]===0?0:-1,tr=sym[r*C+c1]===K-1?1:sym[r*C+c1]===0?0:-1;
+    if(tl<0||tl!==tr)continue;let fr=cands.find(v=>(v&1)===tl);
+    if(fr==null)fr=top?top.frame+1:bot.frame-1;
+    segs.push([fr,r,c0,c1])}
+  if(window.__prof){window.__prof.grid+=tg2-tg;window.__prof.cls+=performance.now()-tg2;window.__prof.n++}
+  return{ok:true,K,C,R,ecc,sym,conf,segs,torn:!top||!bot||top.frame!==bot.frame,frames:cands,corners:cs};
+}
+
+/* ================= assembler: combine captures, then real Reed-Solomon ================= */
+function Assembler(){
+  const open=new Map(),done=new Set(),st={tOk0:null,tOk1:null,captures:0,noBorder:0,noHeader:0,torn:0,frames:0,framesOk:0,cwTotal:0,cwOk:0,cwBad:0,dataOk:0,dataSent:0,bitErr:0,bitTot:0,corrected:0,t0:null,t1:null,K:0,C:0,R:0,ecc:0,maxFrame:-1,minFrame:Infinity};
+  function finalize(f,m){
+    const p=plan(m.C,m.K,m.ecc),exp=frameContent(f,m.C,m.K,m.ecc),b=BITS[m.K],bytes=new Uint8Array(p.NB),bconf=new Float32Array(p.NB).fill(1e9);
+    for(let i=0;i<p.nCells;i++){const ci=p.cellIdx[i],seen=m.seen[ci];let v,cf;
+      if(m.K===2){v=m.soft[ci]>0?1:0;cf=seen?Math.abs(m.soft[ci]):-1}else{v=m.sym[ci];cf=seen?m.soft[ci]:-1}
+      if(seen){st.bitTot+=b;let x=v^exp.sym[ci];while(x){st.bitErr+=x&1;x>>=1}}
+      for(let k=0;k<b;k++){const bit=i*b+k;if(bit>=p.NB*8)break;const by=bit>>3;if((v>>(b-1-k))&1)bytes[by]|=1<<(7-(bit&7));if(cf<bconf[by])bconf[by]=cf}}
+    let allOk=true;
+    for(let i=0;i<p.L;i++){const n=p.lens[i],cw=new Uint8Array(n),cfs=new Float32Array(n);for(let j=0;j<n;j++){cw[j]=bytes[i+p.L*j];cfs[j]=bconf[i+p.L*j]}
+      st.cwTotal++;st.dataSent+=p.kd[i];
+      const order=[...Array(n).keys()].sort((a,b)=>cfs[a]-cfs[b]),unseen=order.filter(j=>cfs[j]<0);
+      let res=-1,best=null;
+      const maxE=p.nsym>>1;  /* keep half the repair bytes as a check, so a failed repair is caught instead of returning wrong data */
+      for(const ne of[unseen.length,Math.max(unseen.length,p.nsym>>2),Math.max(unseen.length,p.nsym>>1)]){if(ne>maxE)continue;
+        const t=cw.slice();res=RS.decode(t,p.nsym,order.slice(0,ne));if(res>=0){best=t;break}}
+      if(res>=0){const good=best.subarray(0,p.kd[i]).every((v,j)=>v===exp.cws[i][j]);if(good){st.cwOk++;st.dataOk+=p.kd[i];st.corrected+=res}else{st.cwBad++;allOk=false}}else allOk=false}
+    st.frames++;if(allOk)st.framesOk++;
+  }
+  return{st,
+    add(r,t){st.captures++;if(st.t0===null)st.t0=t;st.t1=t;
+      if(!r.ok){if(r.reason==='border')st.noBorder++;else st.noHeader++;return}
+      if(r.torn)st.torn++;if(st.tOk0===null)st.tOk0=t;st.tOk1=t;st.K=r.K;st.C=r.C;st.R=r.R;st.ecc=r.ecc;
+      for(const[f,row,c0,c1]of r.segs){let m=open.get(f);
+        if(!m){if(done.has(f)||f<0)continue;m={K:r.K,C:r.C,R:r.R,ecc:r.ecc,t,soft:new Float32Array(r.R*r.C),sym:new Uint8Array(r.R*r.C),seen:new Uint8Array(r.R*r.C)};open.set(f,m)}
+        if(m.C!==r.C||m.K!==r.K||m.ecc!==r.ecc)continue;
+        for(let c=c0+1;c<c1;c++){const i=row*r.C+c;if(r.K===2)m.soft[i]+=r.conf[i];else if(!m.seen[i]||r.conf[i]>m.soft[i]){m.soft[i]=r.conf[i];m.sym[i]=r.sym[i]}m.seen[i]=Math.min(255,m.seen[i]+1)}
+        if(f>st.maxFrame)st.maxFrame=f;if(f<st.minFrame)st.minFrame=f}
+      for(const[f,m]of open)if(f<st.maxFrame-6){finalize(f,m);open.delete(f);done.add(f)}
+    },
+    finish(){for(const[f,m]of[...open].sort((a,b)=>a[0]-b[0]))finalize(f,m);open.clear();return this.summary()},
+    summary(){const span=st.maxFrame>=st.minFrame?st.maxFrame-st.minFrame+1:0,dt=Math.max(1e-3,(st.tOk1??0)-(st.tOk0??0)),fps=span>1?(span-1)/dt:0,dur=dt+(fps?1/fps:1/30);
+      const p=st.C?plan(st.C,st.K,st.ecc):null;
+      return{...st,span,senderFps:fps,dur,useBps:st.dataOk/dur,rawBps:p?span*p.nbits/8/dur:0,ber:st.bitTot?st.bitErr/st.bitTot:0,nsym:p?p.nsym:0,ok:st.cwOk>0}}};
+}
+
+/* ================= drivers ================= */
+function frameSource(el,W,H,cx,cv,forceCpu){
+  if(!forceCpu&&!O().cpu){const g=gpuSource(el,W,H);if(g)return g}
+  cx.drawImage(el,0,0,cv.width,cv.height);return cpuSource(cx.getImageData(0,0,cv.width,cv.height));
+}
+async function decodeVideo(file,onProg,onFrame){
+  const v=document.createElement('video');v.muted=true;v.playsInline=true;v.preload='auto';v.style.cssText='position:absolute;width:2px;height:2px;opacity:0;pointer-events:none';document.body.append(v);
+  const url=URL.createObjectURL(file);v.src=url;
+  await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error('This browser could not open that video.'))});
+  const sc=Math.min(1,3840/Math.max(v.videoWidth,v.videoHeight)),cv=document.createElement('canvas');cv.width=Math.round(v.videoWidth*sc);cv.height=Math.round(v.videoHeight*sc);
+  const cx=cv.getContext('2d',{willReadFrequently:true}),A=Assembler();let ms=0,nf=0,fpsEst=30,lastMT=null;
+  const step=t=>{const t0=performance.now();const src=frameSource(v,v.videoWidth,v.videoHeight,cx,cv);const r=decodeFrame(src);A.add(r,t);ms+=performance.now()-t0;nf++;onFrame&&onFrame(v,r)};
+  if('requestVideoFrameCallback' in v){
+    v.playbackRate=1;
+    await new Promise(res=>{
+      const cb=(now,m)=>{v.pause();if(lastMT!==null&&m.mediaTime>lastMT)fpsEst=fpsEst*0.8+0.2/Math.max(1/240,m.mediaTime-lastMT);lastMT=m.mediaTime;
+        step(m.mediaTime);onProg(m.mediaTime/v.duration,A.summary());
+        if(v.ended||v.currentTime>=v.duration-1e-3){res();return}
+        v.requestVideoFrameCallback(cb);v.play().catch(()=>res())};
+      v.requestVideoFrameCallback(cb);v.onended=()=>setTimeout(res,300);v.play().catch(()=>res());
+    });
+  }else{for(let t=0;t<v.duration;t+=1/30){v.currentTime=t;await new Promise(r=>v.onseeked=r);step(t);onProg(t/v.duration,A.summary())}}
+  URL.revokeObjectURL(url);v.remove();
+  const s=A.finish();s.meta={w:v.videoWidth,h:v.videoHeight,dur:v.duration,fps:fpsEst,decoded:nf,msPerFrame:ms/Math.max(1,nf),gpu:!!GL};return s;
+}
+/* test hook: feed still frames as if they came from a live camera */
+async function feedFrames(urls,fps){
+  const A=Assembler(),cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});let ms=0;
+  for(let i=0;i<urls.length;i++){const im=new Image();im.src=urls[i];await im.decode();cv.width=im.naturalWidth;cv.height=im.naturalHeight;
+    const t0=performance.now();const src=frameSource(im,im.naturalWidth,im.naturalHeight,cx,cv);A.add(decodeFrame(src),i/fps);ms+=performance.now()-t0}
+  const s=A.finish();s.meta={msPerFrame:ms/urls.length,gpu:!!GL&&!O().cpu};return s;
+}
+window.__core={PAL,renderFrame,decodeFrame,decodeVideo,feedFrames,geom,plan,frameContent,Assembler};
+
+/* ================= UI ================= */
+const $=id=>document.getElementById(id);
+const views=['home','send','receive'];
+function route(){const hh=location.hash.slice(1);const v=views.includes(hh)?hh:'home';for(const x of views)$('v-'+x).hidden=x!==v;window.scrollTo(0,0)}
+addEventListener('hashchange',route);route();
+document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{location.hash=b.dataset.go});
+$('homeLink').onclick=e=>{e.preventDefault();location.hash=''};
+const fmt=Bps=>Bps>=1e6?(Bps/1e6).toFixed(2)+' MB/s':(Bps/1e3).toFixed(Bps<1e4?1:0)+' KB/s';
+
+const pv=$('preview');let pvF=0;
+function drawPv(){const w=pv.clientWidth*devicePixelRatio,hh=pv.clientHeight*devicePixelRatio;if(!w)return;if(pv.width!==w){pv.width=w;pv.height=hh}renderFrame(pv.getContext('2d'),pv.width,pv.height,pvF++,64,2,1)}
+drawPv();if(!matchMedia('(prefers-reduced-motion: reduce)').matches)setInterval(()=>{if(!$('v-home').hidden)drawPv()},450);
+
+let K=8,hz=60;
+const press=(g,b)=>{for(const x of g.children)x.setAttribute('aria-pressed',x===b)};
+$('kSeg').onclick=e=>{const b=e.target.closest('button');if(!b)return;K=+b.dataset.k;press($('kSeg'),b);upd()};
+$('preset').onclick=e=>{const b=e.target.closest('button');if(!b)return;const[k,c,hd,ec]=b.dataset.p.split(',').map(Number);K=k;press($('kSeg'),$('kSeg').querySelector(`[data-k="${k}"]`));$('cols').value=c;$('hold').value=hd;$('ecc').value=ec;press($('preset'),b);upd()};
+function upd(){const C=+$('cols').value,ecc=+$('ecc').value,p=plan(C,K,ecc),fps=hz/+$('hold').value;
+  const pxSq=Math.min(screen.width/(W0+2*QZ),screen.height/(H0+2*QZ))*IW/C*devicePixelRatio;
+  $('colsOut').textContent=C;$('cellsOut').textContent=`${C} × ${p.R} squares · ${(p.dataBytes/1000).toFixed(1)} KB of data per frame · each square is about ${pxSq.toFixed(1)} screen pixels`+(pxSq<3?' (too small for this screen)':'');
+  $('rateOut').textContent=`Your screen refreshes about ${Math.round(hz)} times a second, so this flashes ${fps.toFixed(fps<10?1:0)} frames a second.`;
+  $('maxOut').innerHTML=fmt(p.dataBytes*fps).replace(/ (\S+)$/,' <small>$1 of data</small>')}
+$('cols').oninput=upd;$('hold').onchange=upd;$('ecc').onchange=upd;upd();
+{let n=0,t0=0;const m=t=>{if(!n)t0=t;if(++n<61)requestAnimationFrame(m);else{hz=60000/(t-t0);upd()}};requestAnimationFrame(m)}
+
+let running=false,wakeLock=null;
+$('startBtn').onclick=async()=>{
+  const st=$('stage'),c=$('sendCanvas');st.hidden=false;
+  try{await st.requestFullscreen()}catch(e){}
+  try{wakeLock=await navigator.wakeLock?.request('screen')}catch(e){}
+  const C=+$('cols').value,hold=+$('hold').value,ecc=+$('ecc').value,ctx=c.getContext('2d');
+  const fit=()=>{c.width=Math.round(innerWidth*devicePixelRatio);c.height=Math.round(innerHeight*devicePixelRatio)};fit();
+  running=true;let tick=0,frame=0;$('stageNote').hidden=false;setTimeout(()=>{$('stageNote').hidden=true},2500);
+  const loop=()=>{if(!running)return;if(c.width!==Math.round(innerWidth*devicePixelRatio))fit();if(tick++%hold===0)renderFrame(ctx,c.width,c.height,frame++,C,K,ecc);requestAnimationFrame(loop)};loop();
+};
+function stop(){if(!running)return;running=false;try{wakeLock&&wakeLock.release();wakeLock=null}catch(e){}$('stage').hidden=true;if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}
+$('stage').onclick=stop;addEventListener('keydown',e=>{if(e.key==='Escape')stop()});
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&running)stop()});
+
+/* receiver */
+let lastText='';
+const seen=$('seen'),sx=seen.getContext('2d');let lastDraw=0;
+function showSeen(el,r){const now=performance.now();if(now-lastDraw<250)return;lastDraw=now;
+  const w=el.videoWidth||el.naturalWidth||el.width,hh=el.videoHeight||el.naturalHeight||el.height;if(!w)return;
+  seen.height=Math.round(seen.width*hh/w);sx.drawImage(el,0,0,seen.width,seen.height);
+  if(r.corners){const k=seen.width/w;sx.strokeStyle='#ff4f00';sx.lineWidth=3;sx.beginPath();r.corners.forEach(([x,y],i)=>i?sx.lineTo(x*k,y*k):sx.moveTo(x*k,y*k));sx.closePath();sx.stroke()}}
+function resetOut(msg){$('status').textContent=msg;$('prog').style.width='0';$('useOut').textContent='–';$('resBody').innerHTML='';$('copyBtn').disabled=true;$('verdict').textContent='Results appear here.'}
+$('vid').onchange=async e=>{
+  const file=e.target.files[0];if(!file)return;resetOut('Decoding… keep this page open.');
+  let res;try{res=await decodeVideo(file,(p,s)=>{$('prog').style.width=Math.min(100,p*100).toFixed(1)+'%';live(s)},showSeen)}catch(err){$('status').textContent=err.message;return}
+  $('prog').style.width='100%';window.__lastResult=res;show(res,'Video');
+};
+function live(s){if(s.ok)$('useOut').innerHTML=fmt(s.useBps).replace(/ (\S+)$/,' <small>$1</small>')}
+/* live camera */
+let camStream=null,camRun=false;
+$('camBtn').onclick=async()=>{
+  if(camRun){camRun=false;return}
+  resetOut('Asking for the camera…');
+  try{camStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160},frameRate:{ideal:60}}})}
+  catch(err){$('status').textContent='The camera is blocked here. Inside the Claude app, pages are not allowed to use the camera, so open the hosted version of Sightline in your phone\'s browser, or film a video and load it below.';return}
+  const v=$('camVid');v.srcObject=camStream;v.hidden=false;await v.play();
+  const tr=camStream.getVideoTracks()[0];try{await tr.applyConstraints({advanced:[{focusMode:'continuous'}]})}catch(e){}
+  const set=tr.getSettings?tr.getSettings():{};
+  const cv=document.createElement('canvas'),cx=cv.getContext('2d',{willReadFrequently:true});cv.width=v.videoWidth;cv.height=v.videoHeight;
+  const A=Assembler();camRun=true;$('camBtn').textContent='Stop';$('status').textContent=`Camera on: ${v.videoWidth} × ${v.videoHeight}${set.frameRate?' at '+Math.round(set.frameRate)+' fps':''}. Point it at the sender.`;
+  let busy=false,n=0,ms=0,lastUi=0;const t0=performance.now();
+  const cb=(now,m)=>{if(!camRun){finishCam(A,v,{n,ms,set});return}
+    if(!busy){busy=true;const a=performance.now();const r=decodeFrame(frameSource(v,v.videoWidth,v.videoHeight,cx,cv));A.add(r,(m&&m.mediaTime)||(now-t0)/1000);ms+=performance.now()-a;n++;showSeen(v,r);busy=false;
+      if(now-lastUi>500){lastUi=now;const s=A.summary();live(s);$('status').textContent=`Live: ${s.frames} frames rebuilt, ${s.framesOk} fully correct · ${(ms/n).toFixed(0)} ms per camera frame`}}
+    v.requestVideoFrameCallback?v.requestVideoFrameCallback(cb):requestAnimationFrame(t=>cb(t))};
+  v.requestVideoFrameCallback?v.requestVideoFrameCallback(cb):requestAnimationFrame(t=>cb(t));
+};
+function finishCam(A,v,x){camStream.getTracks().forEach(t=>t.stop());v.hidden=true;$('camBtn').textContent='Use the camera (live)';
+  const s=A.finish();s.meta={w:v.videoWidth,h:v.videoHeight,dur:s.dur,fps:x.set.frameRate||0,decoded:x.n,msPerFrame:x.ms/Math.max(1,x.n),gpu:!!GL};window.__lastResult=s;show(s,'Camera')}
+function show(r,kind){
+  const m=r.meta,rows=[],add=(a,b)=>rows.push([a,b]);
+  if(r.ok){
+    add('Codewords fixed and verified',`${r.cwOk} of ${r.cwTotal}`);
+    add('Wrong bits before correction',`${(100*r.ber).toFixed(3)}%`);
+    add('Bytes repaired by error correction',r.corrected.toLocaleString());
+    add('Frames fully correct',`${r.framesOk} of ${r.span}`);
+    add('Raw speed on screen',fmt(r.rawBps));
+    add('Settings found',`${r.K} colors · ${r.C} × ${r.R} squares · ${r.nsym} repair bytes per 255`);
+    add('Sender speed',`${r.senderFps.toFixed(1)} frames a second`);
+  }
+  add(kind,`${m.w} × ${m.h} · about ${Math.round(m.fps)} fps`);
+  add('Camera frames checked',`${r.captures} (${r.torn} caught mid-change)`);
+  add('Decode time',`${m.msPerFrame.toFixed(0)} ms per frame${m.gpu?' (graphics chip)':''}`);
+  $('resBody').innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${b}</td></tr>`).join('');
+  let v;
+  if(!r.ok){$('useOut').textContent='No data';
+    v=r.noBorder>r.captures*0.5?'The decoder could not find the black border. Fit the whole code, including its white edge, in the frame and hold steady.':'The border was found, but no data could be repaired. Move closer, steady the phone, use fewer squares, or more error correction.';}
+  else{$('useOut').innerHTML=fmt(r.useBps).replace(/ (\S+)$/,' <small>$1</small>');
+    const okFrac=r.cwOk/r.cwTotal;
+    if(okFrac>0.995&&r.ber<0.002)v='Clean link with room to spare. Push harder: more squares, a faster flash speed, or less error correction.';
+    else if(okFrac>0.98)v='Working well. Error correction is fixing almost everything.';
+    else if(r.ber>0.03)v='Too many wrong bits for the error correction. Use fewer squares, move closer, or turn up the error correction.';
+    else v='Some data was lost. A fountain code would resend it automatically; to lose less, slow the flash speed or add error correction.';}
+  $('verdict').textContent=v;$('status').textContent='Done.';
+  lastText=['Sightline speed test',`Usable speed (verified): ${r.ok?fmt(r.useBps):'none'}`,...rows.map(([a,b])=>`${a}: ${b}`),v].join('\n');
+  $('copyBtn').disabled=false;
+}
+$('copyBtn').onclick=async()=>{try{await navigator.clipboard.writeText(lastText);$('copyBtn').textContent='Copied'}catch(e){$('copyBtn').textContent='Copy failed: select the table instead'}};
+}
