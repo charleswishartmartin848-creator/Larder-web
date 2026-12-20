@@ -53,7 +53,7 @@ h2{font-size:17px;margin:4px 0 10px}
    <div style="display:flex;flex-direction:column;min-height:0"><b style="text-align:center;margin-bottom:6px">New tree</b><img id="cmpNew" style="width:100%;flex:1;min-height:0;object-fit:cover;border-radius:14px;border:3px solid #e8b84a" alt=""></div>
    <div style="display:flex;flex-direction:column;min-height:0"><b style="text-align:center;margin-bottom:6px" id="cmpOldLbl"></b><img id="cmpOld" style="width:100%;flex:1;min-height:0;object-fit:cover;border-radius:14px" alt=""></div>
   </div></div>
-  <div class="panel"><div class="vs" style="grid-template-columns:1fr 1fr"><button id="newBetter">👈 New is better</button><button id="newWorse">New is worse 👇</button></div></div>
+  <div class="panel"><div class="vs" style="grid-template-columns:1fr 1fr"><button id="newBetter">👈 New is better</button><button id="newWorse">New is worse 👎</button></div></div>
 </div>
 
 <div id="res" class="screen">
@@ -95,12 +95,13 @@ $('fine').onclick=e=>{const d=e.target.dataset.d;if(d)setScore(score+ +d)};
 function paint(){}
 $('retake').onclick=()=>{show('cam');startCam()};
 const byH=()=>{trees.forEach((t,i)=>{if(t.h==null)t.h=-i});return [...trees].sort((a,b)=>b.h-a.h)};
-let pending=null,L=[],ci=0;
-function showCmp(){const o=L[ci];$('cmpNew').src=pending.photo;$('cmpOld').src=o.photo;$('cmpOldLbl').textContent=`Your #${ci+1}`;$('cmpInfo').textContent=`Checking against #${ci+1} of ${L.length} (scored ${(+o.score).toFixed(1)})`;show('cmp')}
+let pending=null,L=[],ci=0,lo=0,hi=0,steps=0;
+function showCmp(){const o=L[ci];$('cmpNew').src=pending.photo;$("cmpOld").src=o.photo;$("cmpOld").dataset.s=o.score;$('cmpOldLbl').textContent=`Your #${ci+1} of ${L.length}`;steps++;$('cmpInfo').textContent=`Comparison ${steps} · it fits somewhere between #${lo+1} and #${hi+1}`;show('cmp')}
 function place(h){pending.h=h;trees.push(pending);store();pending=null;show('cam');startCam()}
-$('newBetter').onclick=()=>place(ci===0?L[0].h+1:(L[ci-1].h+L[ci].h)/2);
-$('newWorse').onclick=()=>{ci++;if(ci>=L.length)place(L[L.length-1].h-1);else showCmp()};
-$('save').onclick=()=>{const t=({id:Date.now(),photo:shot,score,taken:new Date().toISOString(),zoom:Math.round(zoom*10)/10,lat:pos?pos.latitude:null,lon:pos?pos.longitude:null,acc:pos?Math.round(pos.accuracy):null,w:shotW,ph:shotH});pending=t;if(!trees.length){place(0);return}L=byH();ci=0;showCmp()};
+function next(){if(lo>=hi){place(lo===0?L[0].h+1:lo>=L.length?L[L.length-1].h-1:(L[lo-1].h+L[lo].h)/2);return}ci=Math.floor((lo+hi)/2);showCmp()}
+$('newBetter').onclick=()=>{hi=ci;next()};
+$('newWorse').onclick=()=>{lo=ci+1;next()};
+$('save').onclick=()=>{const t=({id:Date.now(),photo:shot,score,taken:new Date().toISOString(),zoom:Math.round(zoom*10)/10,lat:pos?pos.latitude:null,lon:pos?pos.longitude:null,acc:pos?Math.round(pos.accuracy):null,w:shotW,ph:shotH});pending=t;if(!trees.length){place(0);return}L=byH();lo=0;hi=L.length;steps=0;ci=L.indexOf(trees[0]);showCmp()};
 $('toResults').onclick=()=>{stopCam();render();show('res')};
 $('back').onclick=()=>{show('cam');startCam()};
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('sel',x===b));render()});
