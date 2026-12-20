@@ -41,9 +41,9 @@ h2{font-size:17px;margin:4px 0 10px}
 <div id="rate" class="screen">
   <img id="shotImg" alt="">
   <div class="panel">
-    <h2>Score out of 10</h2>
+    <div class="muted" id="rateInfo" style="text-align:center"></div><h2>Score out of 10</h2>
     <div class="big" id="scoreNum">5.0</div><input type="range" id="slider" min="0" max="10" step="0.1" value="5"><div class="fine" id="fine"><button data-d="-1">−1</button><button data-d="-0.1">−0.1</button><button data-d="0.1">+0.1</button><button data-d="1">+1</button></div>
-    <div style="display:flex;gap:8px"><button class="save nav" style="width:auto;background:rgba(255,255,255,.14);color:#fff" id="retake">Retake</button><button class="save" id="save">Next →</button></div>
+    <div style="display:flex;gap:8px"><button class="save nav" style="width:auto;background:rgba(255,255,255,.14);color:#fff" id="retake">Retake</button><button class="save" id="save">Save</button></div>
   </div>
 </div>
 
@@ -87,7 +87,7 @@ $('zoom').onclick=e=>{if(e.target.dataset.z)setZoom(+e.target.dataset.z)};
 let pd=0,pz=1;$('v').addEventListener('touchstart',e=>{if(e.touches.length===2){pd=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);pz=zoom}},{passive:true});
 $('v').addEventListener('touchmove',e=>{if(e.touches.length===2&&pd){const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);setZoom(pz*d/pd)}},{passive:true});
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
-$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;const dz=hwZoom?1:zoom,sw=v.videoWidth/dz,sh=v.videoHeight/dz;c.getContext('2d').drawImage(v,(v.videoWidth-sw)/2,(v.videoHeight-sh)/2,sw,sh,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);shotW=c.width;shotH=c.height;stopCam();vs=null;$('shotImg').src=shot;setScore(5);paint();show('rate')};
+$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;const dz=hwZoom?1:zoom,sw=v.videoWidth/dz,sh=v.videoHeight/dz;c.getContext('2d').drawImage(v,(v.videoWidth-sw)/2,(v.videoHeight-sh)/2,sw,sh,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);shotW=c.width;shotH=c.height;stopCam();vs=null;$('shotImg').src=shot;setScore(5);pending={id:Date.now(),photo:shot,taken:new Date().toISOString(),zoom:Math.round(zoom*10)/10,lat:pos?pos.latitude:null,lon:pos?pos.longitude:null,acc:pos?Math.round(pos.accuracy):null,w:shotW,ph:shotH};if(!trees.length){pending.h=0;$('rateInfo').textContent='First tree!';show('rate');return}L=byH();lo=0;hi=L.length;steps=0;ci=L.indexOf(trees[0]);showCmp()};
 $('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';startCam()};
 function setScore(v){score=Math.round(Math.max(0,Math.min(10,v))*10)/10;$('slider').value=score;$('scoreNum').textContent=score.toFixed(1);paint()}
 $('slider').oninput=e=>setScore(+e.target.value);
@@ -97,11 +97,11 @@ $('retake').onclick=()=>{show('cam');startCam()};
 const byH=()=>{trees.forEach((t,i)=>{if(t.h==null)t.h=-i});return [...trees].sort((a,b)=>b.h-a.h)};
 let pending=null,L=[],ci=0,lo=0,hi=0,steps=0;
 function showCmp(){const o=L[ci];$('cmpNew').src=pending.photo;$("cmpOld").src=o.photo;$("cmpOld").dataset.s=o.score;$('cmpOldLbl').textContent=`Your #${ci+1} of ${L.length}`;steps++;$('cmpInfo').textContent=`Comparison ${steps} · it fits somewhere between #${lo+1} and #${hi+1}`;show('cmp')}
-function place(h){pending.h=h;trees.push(pending);store();pending=null;show('cam');startCam()}
+function place(h){pending.h=h;$('rateInfo').textContent=`Placed #${lo+1} of ${L.length+1} head-to-head`;show('rate')}
 function next(){if(lo>=hi){place(lo===0?L[0].h+1:lo>=L.length?L[L.length-1].h-1:(L[lo-1].h+L[lo].h)/2);return}ci=Math.floor((lo+hi)/2);showCmp()}
 $('newBetter').onclick=()=>{hi=ci;next()};
 $('newWorse').onclick=()=>{lo=ci+1;next()};
-$('save').onclick=()=>{const t=({id:Date.now(),photo:shot,score,taken:new Date().toISOString(),zoom:Math.round(zoom*10)/10,lat:pos?pos.latitude:null,lon:pos?pos.longitude:null,acc:pos?Math.round(pos.accuracy):null,w:shotW,ph:shotH});pending=t;if(!trees.length){place(0);return}L=byH();lo=0;hi=L.length;steps=0;ci=L.indexOf(trees[0]);showCmp()};
+$('save').onclick=()=>{pending.score=score;trees.push(pending);store();pending=null;show('cam');startCam()};
 $('toResults').onclick=()=>{stopCam();render();show('res')};
 $('back').onclick=()=>{show('cam');startCam()};
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('sel',x===b));render()});
