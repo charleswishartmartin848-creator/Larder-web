@@ -10,7 +10,7 @@
     <link rel="canonical" href="https://charleswishartmartin848-creator.github.io/Larder-web/sightline/ar/receive/" />
     <link rel="icon" href="../../decimen_logo.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="../../apple-touch-icon.png" />
-    <script type="module" crossorigin src="../../assets/receive-CqBu6c_F.js"></script>
+    <script type="module" crossorigin src="../../assets/receive-BtdqtksL.js"></script>
     <link rel="modulepreload" crossorigin href="../../assets/dialog-hjhwNMeY.js">
     <link rel="modulepreload" crossorigin href="../../assets/wake-lock-DlQCI1Qi.js">
     <link rel="stylesheet" crossorigin href="../../assets/dialog-lwSt6g5n.css">
@@ -76,6 +76,13 @@
             </div>
           </div>
         </div>
+        <div id="zoom-row" hidden style="display:flex;gap:10px;align-items:center;margin:10px 0">
+          <span>zoom</span>
+          <input id="cfg-zoom" type="range" min="1" max="5" step="0.1" value="2" style="flex:1" />
+          <span id="zoom-val">2.0x</span>
+        </div>
+        <div id="zoom-tip" hidden style="font-size:13px;opacity:.75;margin-bottom:8px">Phone cameras can't focus closer than about 10–15 cm. Hold this phone 15–25 cm away and use zoom so the codes fill the picture.</div>
+        <button id="copy-result" type="button" hidden style="width:100%;margin:6px 0">Copy speed result</button>
         <div id="result"></div>
         <dialog class="help-dialog" id="no-signal-dialog" aria-labelledby="no-signal-title">
           <!-- showModal() has to land focus somewhere, and with no autofocus
@@ -87,7 +94,7 @@
           <ul id="no-signal-tips"></ul>
           <button id="no-signal-close" class="secondary-button" type="button">فهمت</button>
         </dialog>
-        <details class="settings diagnostics" id="diagnostics" style="display: none">
+        <details class="settings diagnostics" id="diagnostics" style="display: none" open>
           <summary>تشخيصات مباشرة</summary>
           <div class="metrics" id="metrics" style="display: none">
             <div class="metric"><div class="k">fps الالتقاط</div><div class="v" id="m-cap">—</div></div>

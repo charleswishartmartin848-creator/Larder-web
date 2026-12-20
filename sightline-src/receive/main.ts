@@ -609,6 +609,8 @@ async function applyCameraExtras() {
   if (caps.continuousFocus) {
     await applyAdvancedConstraint(track, { focusMode: "continuous" });
   }
+  setupZoom(track);
+  (document.getElementById("copy-result") as HTMLElement).hidden = false;
   // Unconditional loops, not gated on the cap existing: with a camera picker
   // these limits change within a session (a telephoto's ceiling is not the
   // wide lens's), and a gray-out left over from the last lens would misreport
@@ -1465,3 +1467,55 @@ function updateStats() {
   metric("m-block").textContent = `${fmtInt(decoder.blockLen)} ${msg.units.bytes}`;
   metric("m-payload").textContent = `${fmtInt(Math.round(decoder.totalLen / 1024))} ${msg.units.kilobytes}`;
 }
+
+/**
+ * Sightline: zoom. A phone camera can't focus closer than ~10-15 cm, so held close enough for
+ * small codes to fill the picture it is out of focus. Zooming lets it stand back where it focuses.
+ * Shown only when the camera reports a zoom range (Android Chrome does; iPhone Safari may not).
+ */
+function setupZoom(track: MediaStreamTrack): void {
+  const row = document.getElementById("zoom-row") as HTMLElement;
+  const tip = document.getElementById("zoom-tip") as HTMLElement;
+  const input = document.getElementById("cfg-zoom") as HTMLInputElement;
+  const label = document.getElementById("zoom-val") as HTMLElement;
+  const caps = (track.getCapabilities?.() ?? {}) as { zoom?: { min: number; max: number; step?: number } };
+  if (!caps.zoom || !(caps.zoom.max > caps.zoom.min)) { row.hidden = true; tip.hidden = false; return; }
+  row.hidden = false; tip.hidden = false;
+  input.min = String(caps.zoom.min);
+  input.max = String(Math.min(caps.zoom.max, 10));
+  input.step = String(caps.zoom.step || 0.1);
+  let saved = NaN;
+  try { saved = Number(localStorage.getItem("sightline-zoom")); } catch { /* storage blocked */ }
+  const start = Number.isFinite(saved) && saved >= caps.zoom.min ? saved : Math.min(2, caps.zoom.max);
+  const apply = (z: number) => {
+    label.textContent = z.toFixed(1) + "x";
+    void track.applyConstraints({ advanced: [{ zoom: z } as MediaTrackConstraintSet] }).catch(() => undefined);
+    try { localStorage.setItem("sightline-zoom", String(z)); } catch { /* storage blocked */ }
+  };
+  input.value = String(start);
+  apply(start);
+  input.oninput = () => apply(Number(input.value));
+}
+
+/** Sightline: one tap copies the speed-test numbers as text to paste anywhere. */
+document.getElementById("copy-result")?.addEventListener("click", () => {
+  const v = (id: string) => document.getElementById(id)?.textContent?.trim() ?? "";
+  const track = stream?.getVideoTracks()[0];
+  const set = track?.getSettings() as (MediaTrackSettings & { zoom?: number }) | undefined;
+  const lines = [
+    "Sightline speed result " + new Date().toISOString().slice(0, 16).replace("T", " "),
+    "progress: " + v("progress-label"),
+    "goodput: " + v("m-rate"),
+    "elapsed: " + v("m-time"),
+    "capture fps: " + v("m-cap") + "   decode fps: " + v("m-dec"),
+    "frames new/dup: " + v("m-frames") + "   blocks K: " + v("m-k") + "   block len: " + v("m-block"),
+    "transfer: " + v("m-payload"),
+    "camera: " + (set ? `${set.width}x${set.height} @ ${Math.round(set.frameRate ?? 0)} fps` : "-") + (set?.zoom ? `, zoom ${set.zoom}x` : ""),
+    "receiver: " + navigator.userAgent,
+  ];
+  const text = lines.join("\n");
+  const btn = document.getElementById("copy-result") as HTMLButtonElement;
+  const done = () => { btn.textContent = "Copied"; setTimeout(() => (btn.textContent = "Copy speed result"), 1500); };
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => window.prompt("Copy this:", text));
+  else window.prompt("Copy this:", text);
+});
