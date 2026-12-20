@@ -17,6 +17,11 @@
 
 import wasmUrl from "./wasm-url";
 import DecimenCodec, { type DecimenModule, type DecimenQuad } from "../vendor/decimen-codec/decimen_codec.js";
+import { enhanceRGBA } from "../shared/enhance";
+
+const scratch = {};
+/** Identity of a decoded symbol, to merge results from the clean-up passes. */
+const keyOf = (b: Uint8Array) => b.length + ":" + Array.prototype.join.call(b.subarray(0, 24), ",");
 
 const ready: Promise<DecimenModule> = DecimenCodec({
   locateFile: (path: string, prefix: string) => (path.endsWith(".wasm") ? wasmUrl : prefix + path),
@@ -151,6 +156,27 @@ ctx.onmessage = async (e: MessageEvent) => {
         }
       }
       vec.delete();
+    }
+    // Sightline: a miss gets a second and third look through picture clean-up (see shared/enhance.ts).
+    // Full frames: when nothing decoded or a code was seen but not read. Crops: when the code didn't read.
+    if (symbols.length === 0 || (full && sightings.length > 0)) {
+      const seen = new Set(symbols.map((y) => keyOf(y.bytes)));
+      for (const kind of ["sharp", "smooth"] as const) {
+        const view = zx.HEAPU8.subarray(ptr, ptr + pw * ph * 4);
+        view.set(pixels.data instanceof Uint8Array ? pixels.data : new Uint8Array(pixels.data.buffer));
+        enhanceRGBA(view, pw, ph, kind, scratch);
+        const vec = zx.readFull(ptr, pw, ph, true, full ? 12 : 2, false);
+        let fresh = 0;
+        for (let i = 0; i < vec.size(); i++) {
+          const r = vec.get(i);
+          if (r.valid && r.bytes.length > 0 && !seen.has(keyOf(r.bytes))) {
+            seen.add(keyOf(r.bytes)); fresh++;
+            symbols.push({ bytes: r.bytes, box: boundsOf(r.position, ox, oy), quad: shifted(r.position, ox, oy), modules: r.modules, tracked: false });
+          }
+        }
+        vec.delete();
+        if (fresh > 0 && (!full || fresh >= sightings.length)) break;
+      }
     }
     ctx.postMessage({ id, symbols, sightings, trackedAttempted });
   } catch {

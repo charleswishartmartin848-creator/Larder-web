@@ -1,2 +1,2 @@
 /*! Sightline 3 (modified from Decimen Optical Transfer v0.5.3, https://decimen.app) — (c) 2026 Evan Crawley (Bash Alarmist) — SPDX-License-Identifier: AGPL-3.0-or-later — portions MIT: (c) 2026 Steve Dakh; Emscripten (see NOTICE) — Source of this modified version: https://github.com/charleswishartmartin848-creator/Larder-web/tree/main/sightline-src */
-import{i as e}from"./dialog-Bv0TelWR.js";import{w as i}from"./share-dialog-Cj6ptlwW.js";await e();document.getElementById("share-open").addEventListener("click",i());
+import{i as e}from"./dialog-DrX9eeju.js";import{w as i}from"./share-dialog-Bj9evxxA.js";await e();document.getElementById("share-open").addEventListener("click",i());

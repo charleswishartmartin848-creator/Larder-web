@@ -242,11 +242,11 @@ export const messages: Messages = {
 
   verdicts: {
     olderSender: (version) =>
-      `That screen is sending an older Sightline format (v${version}). Update the sending device.`,
+      `That screen is sending an older Decimen format (v${version}). Update the sending device.`,
     newerSender: (version) =>
-      `That screen is sending a newer Sightline format (v${version}). Update this app to receive it.`,
+      `That screen is sending a newer Decimen format (v${version}). Update this app to receive it.`,
     unsupportedFlags:
-      "That stream uses a Sightline feature this version cannot read. Update this app to receive it.",
+      "That stream uses a Decimen feature this version cannot read. Update this app to receive it.",
   },
 
   units: {
