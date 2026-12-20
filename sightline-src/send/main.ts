@@ -110,6 +110,7 @@ const cfgBytes = document.getElementById("cfg-bytes") as HTMLSelectElement;
 const cfgEcc = document.getElementById("cfg-ecc") as HTMLSelectElement;
 const cfgGrid = document.getElementById("cfg-grid") as HTMLSelectElement;
 const cfgSize = document.getElementById("cfg-size") as HTMLInputElement;
+const cfgTurbo = document.getElementById("cfg-turbo") as HTMLInputElement;
 
 let selectedFile: {
   name: string;
@@ -454,6 +455,12 @@ async function main() {
   for (const el of [cfgFps, cfgBytes, cfgEcc, cfgGrid, cfgSize]) {
     el.addEventListener("change", () => void startStream());
   }
+  // Turbo works best with the smaller code size (bigger squares survive the camera's colour blur):
+  // simulated phone-to-phone 132-145 KB/s at 1465 bytes, but it collapses at 2953 when blurry.
+  cfgTurbo.addEventListener("change", () => {
+    if (cfgTurbo.checked && Number(cfgBytes.value) > 1465) cfgBytes.value = "1465";
+    void startStream();
+  });
   for (const el of [cfgExportFormat, cfgExportFps, cfgExportScale, cfgExportCycles]) {
     el.addEventListener("change", () => void updateExportEstimate());
   }
@@ -518,6 +525,7 @@ async function startStream(revealStage = false) {
   // an ordinary frame, so the receiver's fountain needs no notion of "layout".
   // Cells flip on staggered phases rather than all at once — see tick().
   const gridCodes = Number(cfgGrid.value) || 1;
+  const turbo = cfgTurbo.checked;
   const { cols: gridCols, rows: gridRows } = gridDims(gridCodes);
   const displayPx = Number(cfgSize.value);
 
@@ -716,6 +724,13 @@ async function startStream(revealStage = false) {
       }
     }
     const raster = rasterizeQr(qr.modules.size, qr.modules.data, MARGIN);
+    if (turbo) {
+      // Sightline colour turbo: two more codes go in the green and blue channels (receive/worker.ts unmixes).
+      const g = rasterizeQr(qr.modules.size, makeCode().modules.data, MARGIN).pixels;
+      const b = rasterizeQr(qr.modules.size, makeCode().modules.data, MARGIN).pixels;
+      const p = raster.pixels;
+      for (let i = 0; i < p.length; i++) p[i] = 0xff000000 | (b[i]! & 0xff0000) | (g[i]! & 0xff00) | (p[i]! & 0xff);
+    }
     return new ImageData(new Uint8ClampedArray(raster.pixels.buffer), raster.size, raster.size);
   };
 

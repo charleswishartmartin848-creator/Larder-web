@@ -18,6 +18,8 @@
 import wasmUrl from "./wasm-url";
 import DecimenCodec, { type DecimenModule, type DecimenQuad } from "../vendor/decimen-codec/decimen_codec.js";
 import { enhanceRGBA } from "../shared/enhance";
+import { looksColoured, unmixRGB } from "../shared/unmix";
+const chan: Uint8Array[] = [];
 
 const scratch = {};
 /** Identity of a decoded symbol, to merge results from the clean-up passes. */
@@ -106,6 +108,35 @@ ctx.onmessage = async (e: MessageEvent) => {
     );
     const symbols: { bytes: Uint8Array; box: object; quad: DecimenQuad; modules: number; tracked: boolean }[] = [];
     const sightings: object[] = [];
+
+    // Sightline colour turbo: three codes share this picture, one per colour channel.
+    if (looksColoured(pixels.data, pw, ph)) {
+      const n4 = pw * ph * 4;
+      if (!chan[0] || chan[0].length !== n4) for (let c = 0; c < 3; c++) chan[c] = new Uint8Array(n4);
+      if (unmixRGB(pixels.data, pw, ph, chan)) {
+        const seen = new Set<string>();
+        for (const ch of chan) {
+          for (const kind of [null, "sharp", "smooth"] as const) {
+            const view = zx.HEAPU8.subarray(ptr, ptr + n4);
+            view.set(ch);
+            if (kind) enhanceRGBA(view, pw, ph, kind, scratch);
+            const vec = zx.readFull(ptr, pw, ph, true, full ? 12 : 2, false);
+            let fresh = 0;
+            for (let i = 0; i < vec.size(); i++) {
+              const r = vec.get(i);
+              if (r.valid && r.bytes.length > 0 && !seen.has(keyOf(r.bytes))) {
+                seen.add(keyOf(r.bytes)); fresh++;
+                symbols.push({ bytes: r.bytes, box: boundsOf(r.position, ox, oy), quad: shifted(r.position, ox, oy), modules: r.modules, tracked: false });
+              }
+            }
+            vec.delete();
+            if (fresh > 0) break;
+          }
+        }
+        ctx.postMessage({ id, symbols, sightings: [], trackedAttempted: false });
+        return;
+      }
+    }
 
     let trackedHit = false;
     let trackedAttempted = false;

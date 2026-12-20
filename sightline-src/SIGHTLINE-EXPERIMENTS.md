@@ -36,3 +36,12 @@
 | Clean up only around unread codes | | browser test inconclusive, mild maybe worse | no |
 | Harsh conditions: smaller codes (1465 bytes) | 0-5% (2953) | 81% read, 71 KB/s vs 7 KB/s (10x) | can't auto-switch one-way, so: |
 | "Slow?" hint when blocks trickle in (old hint vanished after the first decoded frame) | never shown | shows after 12 s when <3 new blocks in 6 s, points to smaller codes | yes |
+
+## Round 2: colour turbo
+| Test (offline, simulated phone, 1280 capture) | Plain codes (2953 bytes) | Turbo, 2953 bytes | Turbo, 1465 bytes |
+|---|---|---|---|
+| Steady phone | 153 KB/s | 229 KB/s | 132 KB/s |
+| Blurry, shaky | 114 KB/s | 6 KB/s | 145 KB/s |
+| Very harsh | 7 KB/s (71 with 1465 plain) | - | 33 KB/s |
+Real sender page + real receiver page, filmed by the simulator: turbo transfer works end to end.
+Shipped as a sender switch ("colour turbo"), off by default; switching it on drops the code size to 1465.
