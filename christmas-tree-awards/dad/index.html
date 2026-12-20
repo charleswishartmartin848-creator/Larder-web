@@ -27,6 +27,7 @@ h2{font-size:17px;margin:4px 0 10px}
 .zoom{position:absolute;z-index:2;left:0;right:0;bottom:calc(118px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:8px}.zoom button{background:rgba(0,0,0,.5);color:#fff;border:0;border-radius:20px;padding:8px 13px;font-weight:800;font-size:14px}.zoom .sel{background:#e8b84a;color:#0f3d2e}#cam{overflow:hidden}
 #slider{width:100%;height:44px;accent-color:#e8b84a;margin:4px 0}#slider::-webkit-slider-thumb{transform:scale(1.8)}.fine{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.fine button{border:0;border-radius:14px;padding:13px 0;font-size:17px;font-weight:800;background:rgba(255,255,255,.14);color:#fff}
 .dimg{width:100%;border-radius:14px;display:block;margin-bottom:12px}.info{display:grid;grid-template-columns:auto 1fr;gap:8px 14px;font-size:16px}.info span:nth-child(odd){opacity:.65}.info a{color:#e8b84a}.row img{cursor:pointer}
+.mi{display:block;width:100%;border:0;background:#fff;color:#0f3d2e;font-size:17px;font-weight:700;padding:15px 22px;text-align:left;border-bottom:1px solid #eee}
 .del{background:none;border:0;color:#fff;opacity:.5;font-size:18px}
 </style></head><body data-who="dad">
 
@@ -64,7 +65,7 @@ h2{font-size:17px;margin:4px 0 10px}
   <div class="bar"><button class="save" id="back" style="margin:0">📸 Back to camera</button></div>
 </div>
 
-<div id="det" class="screen"><div class="list" id="detBody"></div><div class="bar"><button class="save" id="detBack" style="margin:0">← Back</button></div></div>
+<div id="det" class="screen"><button id="detMenu" style="position:absolute;top:calc(12px + env(safe-area-inset-top));right:14px;z-index:3;width:46px;height:46px;border-radius:50%;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:26px;font-weight:900">⋮</button><div id="menuBox" style="display:none;position:absolute;top:calc(64px + env(safe-area-inset-top));right:14px;z-index:3;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 6px 24px #0008"><button data-act="score" class="mi">✏️ Edit score</button><button data-act="rank" class="mi">↕️ Re-rank</button><button data-act="del" class="mi">🗑️ Delete</button></div><div class="list" id="detBody"></div><div class="bar"><button class="save" id="detBack" style="margin:0">← Back</button></div></div>
 <script>
 (()=>{
 const who=(document.body.dataset.who||new URLSearchParams(location.search).get('p')||'me');
@@ -110,7 +111,7 @@ function render(){const o=$('out');if(!trees.length){o.innerHTML='<p class="mute
 if(tab==='rank'){o.innerHTML=[...trees].map((t,i)=>({t,i})).sort((a,b)=>b.t.score-a.t.score).map(({t,i},r)=>`<div class="row"><span style="width:30px;font-weight:800">${['🥇','🥈','🥉'][r]||'#'+(r+1)}</span>${img(t)}<span class="muted">Tree ${i+1}</span><b>${(+t.score).toFixed(1)}/10</b><button class="del" data-id="${t.id}">✕</button></div>`).join('')}
 else{o.innerHTML=`<div class="muted" style="text-align:center;margin-bottom:6px">Order from photo-vs-photo picks</div>`+byH().map((t,r)=>`<div class="row"><span style="width:30px;font-weight:800">${['🥇','🥈','🥉'][r]||'#'+(r+1)}</span>${img(t)}<span class="muted">Tree ${trees.indexOf(t)+1}</span><b>${(+t.score).toFixed(1)}</b></div>`).join('')}}
 $('out').onclick=e=>{if(e.target.dataset.open){openDet(+e.target.dataset.open);return}const id=e.target.dataset.id;if(id&&confirm('Delete this tree?')){trees=trees.filter(t=>t.id!=id);store();render()}};
-async function openDet(id){detId=id;$('retake').textContent='Retake';const i=trees.findIndex(t=>t.id===id),t=trees[i];if(i<0)return;
+async function openDet(id){detId=id;$('menuBox').style.display='none';$('retake').textContent='Retake';const i=trees.findIndex(t=>t.id===id),t=trees[i];if(i<0)return;
 const hr=byH().findIndex(x=>x.id===id)+1;
 const rank=[...trees].sort((a,b)=>b.score-a.score).findIndex(x=>x.id===id)+1;
 const when=t.taken?new Date(t.taken):new Date(t.id);
@@ -128,7 +129,9 @@ $('detBack').onclick=()=>show('res');
 let detId=null;
 function editScore(){const t=trees.find(x=>x.id===detId);mode='edit';pending=t;$('shotImg').src=t.photo;$('rateInfo').textContent='Editing score';$('retake').textContent='Cancel';setScore(+t.score);show('rate')}
 function rerank(){const t=trees.find(x=>x.id===detId);L=byH().filter(x=>x!==t);if(!L.length)return alert('Need at least 2 trees');mode='rerank';pending=t;lo=0;hi=L.length;steps=0;const f=trees.find(x=>x!==t);ci=L.indexOf(f);showCmp()}
-$('detBody').addEventListener('click',e=>{const a=e.target.dataset.act;if(a==='score')editScore();if(a==='rank')rerank();if(a==='del'&&confirm('Delete this tree?')){trees=trees.filter(t=>t.id!==detId);store();render();show('res')}});
+$('detMenu').onclick=()=>{const m=$('menuBox');m.style.display=m.style.display==='none'?'block':'none'};
+const act=e=>{$('menuBox').style.display='none';const a=e.target.dataset.act;if(a==='score')editScore();if(a==='rank')rerank();if(a==='del'&&confirm('Delete this tree?')){trees=trees.filter(t=>t.id!==detId);store();render();show('res')}};$('detBody').addEventListener('click',act);$('menuBox').addEventListener('click',act);
 startCam();
+const VER='1797787552';fetch(location.pathname+'?v='+Date.now(),{cache:'no-store'}).then(r=>r.text()).then(t=>{const m=t.match(/const VER='(\d+)'/);if(m&&m[1]!==VER)location.reload()}).catch(()=>{});
 })();
 </script></body></html>
