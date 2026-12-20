@@ -13,3 +13,26 @@
 12. Super-resolution: stack several camera frames of the same code with sub-pixel shifts.
 13. Inverted codes on alternate frames to cancel screen non-uniformity / burn-in.
 14. Blur-matched decode: try a deconvolution (Wiener) with the estimated blur.
+
+## Results (offline: Decimen's real decoder on simulated phone-to-phone footage, 1280-wide capture; % = codes read of codes shown)
+| Test | Stock Decimen | Result | Kept? |
+|---|---|---|---|
+| Steady phone, moire on one code | 48% | sharpen only 50%; smooth+sharpen 87%; ladder 86-88% | ladder yes |
+| Blurry, shaky phone | 4% | sharpen (sigma 1.4, x3) 70%; ladder 65-71% | ladder yes |
+| Very harsh | 0% | 5-15% | - |
+| Perfect frames | 100% | 100% (no harm) | - |
+| 1920 capture instead of 1280 | | small gain, 2x decode time | no |
+| Average 2 camera frames | | 1% (codes change every camera frame) | no |
+| Green channel only | | worse (9% vs 15%) | no |
+| Contrast (CLAHE) | | 0% | no |
+| Local threshold | | 22% vs sharpen 78% | no |
+| Deblur (Wiener) | | 51%, below unsharp 78% | no |
+| 60 fps on a 60 Hz screen (Decimen default) | 0% | 2% | auto 30 fps confirmed |
+| 20 fps / 15 fps on 60 Hz | | more reads, less data (87 / 71 KB/s vs 137) | 30 fps |
+| 1 code vs 2 codes | | 1 code: 97-100% read but 86-89 KB/s; 2 codes: 114-153 KB/s | 2 codes on phones |
+| 4 codes | | 0% (too small for a phone camera) | no |
+| Smaller codes (1465 bytes) | 51-89% | 99-100% read, 87-88 KB/s | fallback only |
+| WACKY: 3 codes in red/green/blue | | steady: 247 KB/s (1.6x best grey); blurry: 20 KB/s | not shipped: fails in blur |
+| Clean up only around unread codes | | browser test inconclusive, mild maybe worse | no |
+| Harsh conditions: smaller codes (1465 bytes) | 0-5% (2953) | 81% read, 71 KB/s vs 7 KB/s (10x) | can't auto-switch one-way, so: |
+| "Slow?" hint when blocks trickle in (old hint vanished after the first decoded frame) | never shown | shows after 12 s when <3 new blocks in 6 s, points to smaller codes | yes |

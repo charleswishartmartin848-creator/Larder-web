@@ -145,6 +145,8 @@ const pool = new DecodeWorkerPool(
 );
 const captureTimes: number[] = [];
 const decodeTimes: number[] = [];
+let slowHintShown = false;
+const usefulLog: [number, number][] = [];
 
 // Run-level totals for the diagnostics report (npm run diagnostics). The
 // captureTimes/decodeTimes windows above are pruned for the live fps metrics
@@ -1419,6 +1421,19 @@ function updateStats() {
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
   if (noSignal.tick(now)) showNoSignalHint();
+  // Sightline: codes ARE reading, but only a trickle. In blurry or distant conditions the
+  // smaller code size reads about 10x better (simulated harsh phone-to-phone: 7 -> 71 KB/s),
+  // and the first decoded frame retires the "nothing happening" hint for good, so say it here.
+  const useful = decoder ? decoder.solvedCount : 0;
+  usefulLog.push([now, useful]);
+  while (usefulLog.length > 1 && usefulLog[0]![0] < now - 6000) usefulLog.shift();
+  const newPer6s = useful - (usefulLog[0]?.[1] ?? useful);
+  if (!slowHintShown && decoder && useful > 0 && now - cameraStartedTs > 12000 && newPer6s < 3) {
+    slowHintShown = true;
+    const q = noSignalToast.querySelector("span");
+    if (q) q.textContent = "Slow? Codes are hard to read.";
+    showNoSignalHint();
+  }
   if (!decoder) return;
   const elapsed = (now - startTs) / 1000;
   // Diagnostics accounting, gated on a running transfer so camera-pointing
