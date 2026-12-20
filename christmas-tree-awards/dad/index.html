@@ -43,15 +43,22 @@ h2{font-size:17px;margin:4px 0 10px}
   <div class="panel">
     <h2>Score out of 10</h2>
     <div class="big" id="scoreNum">5.0</div><input type="range" id="slider" min="0" max="10" step="0.1" value="5"><div class="fine" id="fine"><button data-d="-1">−1</button><button data-d="-0.1">−0.1</button><button data-d="0.1">+0.1</button><button data-d="1">+1</button></div>
-    <div id="vsWrap"><h2 style="margin-top:14px">Compared to the last tree</h2>
-      <div class="vs" id="vs"><button data-v="better">👍 Better</button><button data-v="same">🤝 Same</button><button data-v="worse">👎 Worse</button></div></div>
-    <div style="display:flex;gap:8px"><button class="save nav" style="width:auto;background:rgba(255,255,255,.14);color:#fff" id="retake">Retake</button><button class="save" id="save" disabled>Save</button></div>
+    <div style="display:flex;gap:8px"><button class="save nav" style="width:auto;background:rgba(255,255,255,.14);color:#fff" id="retake">Retake</button><button class="save" id="save">Next →</button></div>
   </div>
+</div>
+
+<div id="cmp" class="screen"><div class="list" style="display:flex;flex-direction:column">
+  <h2 style="text-align:center">Which tree is better?</h2><div class="muted" id="cmpInfo" style="text-align:center;margin-bottom:10px"></div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;flex:1;min-height:0">
+   <div style="display:flex;flex-direction:column;min-height:0"><b style="text-align:center;margin-bottom:6px">New tree</b><img id="cmpNew" style="width:100%;flex:1;min-height:0;object-fit:cover;border-radius:14px;border:3px solid #e8b84a" alt=""></div>
+   <div style="display:flex;flex-direction:column;min-height:0"><b style="text-align:center;margin-bottom:6px" id="cmpOldLbl"></b><img id="cmpOld" style="width:100%;flex:1;min-height:0;object-fit:cover;border-radius:14px" alt=""></div>
+  </div></div>
+  <div class="panel"><div class="vs" style="grid-template-columns:1fr 1fr"><button id="newBetter">👈 New is better</button><button id="newWorse">New is worse 👇</button></div></div>
 </div>
 
 <div id="res" class="screen">
   <div class="list">
-    <div class="tabs"><button class="nav sel" data-t="rank">Ranking</button><button class="nav" data-t="chain">Chain</button></div>
+    <div class="tabs"><button class="nav sel" data-t="rank">Ranking</button><button class="nav" data-t="ladder">Head-to-head</button></div>
     <div id="out"></div>
   </div>
   <div class="bar"><button class="save" id="back" style="margin:0">📸 Back to camera</button></div>
@@ -80,36 +87,40 @@ $('zoom').onclick=e=>{if(e.target.dataset.z)setZoom(+e.target.dataset.z)};
 let pd=0,pz=1;$('v').addEventListener('touchstart',e=>{if(e.touches.length===2){pd=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);pz=zoom}},{passive:true});
 $('v').addEventListener('touchmove',e=>{if(e.touches.length===2&&pd){const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);setZoom(pz*d/pd)}},{passive:true});
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
-$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;const dz=hwZoom?1:zoom,sw=v.videoWidth/dz,sh=v.videoHeight/dz;c.getContext('2d').drawImage(v,(v.videoWidth-sw)/2,(v.videoHeight-sh)/2,sw,sh,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);shotW=c.width;shotH=c.height;stopCam();vs=null;$('shotImg').src=shot;setScore(5);$('vsWrap').style.display=trees.length?'':'none';paint();show('rate')};
+$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;const dz=hwZoom?1:zoom,sw=v.videoWidth/dz,sh=v.videoHeight/dz;c.getContext('2d').drawImage(v,(v.videoWidth-sw)/2,(v.videoHeight-sh)/2,sw,sh,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);shotW=c.width;shotH=c.height;stopCam();vs=null;$('shotImg').src=shot;setScore(5);paint();show('rate')};
 $('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';startCam()};
 function setScore(v){score=Math.round(Math.max(0,Math.min(10,v))*10)/10;$('slider').value=score;$('scoreNum').textContent=score.toFixed(1);paint()}
 $('slider').oninput=e=>setScore(+e.target.value);
 $('fine').onclick=e=>{const d=e.target.dataset.d;if(d)setScore(score+ +d)};
-$('vs').onclick=e=>{const v=e.target.dataset.v;if(v){vs=v;paint()}};
-function paint(){document.querySelectorAll('#vs button').forEach(b=>b.classList.toggle('sel',b.dataset.v===vs));$('save').disabled=!(score&&(vs||!trees.length));}
+function paint(){}
 $('retake').onclick=()=>{show('cam');startCam()};
-$('save').onclick=()=>{trees.push({id:Date.now(),photo:shot,score,vs:trees.length?vs:null,taken:new Date().toISOString(),zoom:Math.round(zoom*10)/10,lat:pos?pos.latitude:null,lon:pos?pos.longitude:null,acc:pos?Math.round(pos.accuracy):null,w:shotW,h:shotH});store();show('cam');startCam()};
+const byH=()=>{trees.forEach((t,i)=>{if(t.h==null)t.h=-i});return [...trees].sort((a,b)=>b.h-a.h)};
+let pending=null,L=[],ci=0;
+function showCmp(){const o=L[ci];$('cmpNew').src=pending.photo;$('cmpOld').src=o.photo;$('cmpOldLbl').textContent=`Your #${ci+1}`;$('cmpInfo').textContent=`Checking against #${ci+1} of ${L.length} (scored ${(+o.score).toFixed(1)})`;show('cmp')}
+function place(h){pending.h=h;trees.push(pending);store();pending=null;show('cam');startCam()}
+$('newBetter').onclick=()=>place(ci===0?L[0].h+1:(L[ci-1].h+L[ci].h)/2);
+$('newWorse').onclick=()=>{ci++;if(ci>=L.length)place(L[L.length-1].h-1);else showCmp()};
+$('save').onclick=()=>{const t=({id:Date.now(),photo:shot,score,taken:new Date().toISOString(),zoom:Math.round(zoom*10)/10,lat:pos?pos.latitude:null,lon:pos?pos.longitude:null,acc:pos?Math.round(pos.accuracy):null,w:shotW,ph:shotH});pending=t;if(!trees.length){place(0);return}L=byH();ci=0;showCmp()};
 $('toResults').onclick=()=>{stopCam();render();show('res')};
 $('back').onclick=()=>{show('cam');startCam()};
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('sel',x===b));render()});
 const img=t=>`<img src="${t.photo}" alt="" data-open="${t.id}">`;
 function render(){const o=$('out');if(!trees.length){o.innerHTML='<p class="muted" style="text-align:center;padding:40px">No trees yet. Go take a photo!</p>';return}
 if(tab==='rank'){o.innerHTML=[...trees].map((t,i)=>({t,i})).sort((a,b)=>b.t.score-a.t.score).map(({t,i},r)=>`<div class="row"><span style="width:30px;font-weight:800">${['🥇','🥈','🥉'][r]||'#'+(r+1)}</span>${img(t)}<span class="muted">Tree ${i+1}</span><b>${(+t.score).toFixed(1)}/10</b><button class="del" data-id="${t.id}">✕</button></div>`).join('')}
-else{let v=0;const rows=trees.map((t,i)=>{if(i)v+=t.vs==='better'?1:t.vs==='worse'?-1:0;return{t,i,v}});
-o.innerHTML=`<div class="muted" style="text-align:center">Chain score</div><div class="big">${v>0?'+':''}${v}</div>`+rows.map(r=>`<div class="row"><span style="width:30px;font-weight:800">${r.i+1}</span>${img(r.t)}<span class="muted">${r.i?{better:'👍 Better',same:'🤝 Same',worse:'👎 Worse'}[r.t.vs]:'🎬 Start'}</span><b>${r.v>0?'+':''}${r.v}</b></div>`).join('')}}
+else{o.innerHTML=`<div class="muted" style="text-align:center;margin-bottom:6px">Order from photo-vs-photo picks</div>`+byH().map((t,r)=>`<div class="row"><span style="width:30px;font-weight:800">${['🥇','🥈','🥉'][r]||'#'+(r+1)}</span>${img(t)}<span class="muted">Tree ${trees.indexOf(t)+1}</span><b>${(+t.score).toFixed(1)}</b></div>`).join('')}}
 $('out').onclick=e=>{if(e.target.dataset.open){openDet(+e.target.dataset.open);return}const id=e.target.dataset.id;if(id&&confirm('Delete this tree?')){trees=trees.filter(t=>t.id!=id);store();render()}};
 async function openDet(id){const i=trees.findIndex(t=>t.id===id),t=trees[i];if(i<0)return;
-let v=0;for(let k=1;k<=i;k++)v+=trees[k].vs==='better'?1:trees[k].vs==='worse'?-1:0;
+const hr=byH().findIndex(x=>x.id===id)+1;
 const rank=[...trees].sort((a,b)=>b.score-a.score).findIndex(x=>x.id===id)+1;
 const when=t.taken?new Date(t.taken):new Date(t.id);
 const map=t.lat!=null?`https://www.google.com/maps?q=${t.lat},${t.lon}`:null;
 $('detBody').innerHTML=`<img class="dimg" src="${t.photo}" alt=""><div class="big">${(+t.score).toFixed(1)}/10</div>
-<div class="info"><span>Tree</span><span>#${i+1} of ${trees.length}</span><span>Rank</span><span>${rank} of ${trees.length}</span>
-<span>Vs last tree</span><span>${i?{better:'👍 Better',same:'🤝 Same',worse:'👎 Worse'}[t.vs]:'🎬 First tree'}</span><span>Chain score</span><span>${v>0?'+':''}${v}</span>
+<div class="info"><span>Tree</span><span>#${i+1} of ${trees.length}</span><span>Score rank</span><span>${rank} of ${trees.length}</span>
+<span>Head-to-head</span><span>${hr} of ${trees.length}</span>
 <span>Taken</span><span>${when.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'})}, ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</span>
 <span>Location</span><span id="place">${map?'Looking up…':'Not recorded'}</span>
 ${map?`<span>Coordinates</span><span><a href="${map}" target="_blank">${t.lat.toFixed(5)}, ${t.lon.toFixed(5)}</a>${t.acc?` (±${t.acc} m)`:''}</span>`:''}
-${t.zoom?`<span>Zoom</span><span>${t.zoom}×</span>`:''}${t.w?`<span>Photo size</span><span>${t.w} × ${t.h}</span>`:''}</div>`;
+${t.zoom?`<span>Zoom</span><span>${t.zoom}×</span>`:''}${t.w?`<span>Photo size</span><span>${t.w} × ${t.ph||''}</span>`:''}</div>`;
 show('det');
 if(map){try{const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=17&lat=${t.lat}&lon=${t.lon}`);const j=await r.json();const a=j.address||{};$('place').innerHTML=`<a href="${map}" target="_blank">${[a.road,a.suburb||a.village||a.town||a.city,a.postcode].filter(Boolean).join(', ')||j.display_name}</a>`}catch(e){$('place').innerHTML=`<a href="${map}" target="_blank">Open in Maps</a>`}}}
 $('detBack').onclick=()=>show('res');
