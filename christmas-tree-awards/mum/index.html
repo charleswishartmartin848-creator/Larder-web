@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tree Awards</title><meta name="theme-color" content="#0f3d2e">
+<style>
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,system-ui,sans-serif;background:#0f3d2e;color:#fff;height:100dvh;overflow:hidden}
+.screen{position:fixed;inset:0;display:none;flex-direction:column}.screen.on{display:flex}
+video,#shotImg{width:100%;flex:1;object-fit:cover;background:#000;min-height:0}
+.bar{padding:14px 16px calc(14px + env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-between;gap:10px;background:#0f3d2e}
+.shutter{width:76px;height:76px;border-radius:50%;border:5px solid #fff;background:#e8b84a;font-size:30px}
+.nav{background:rgba(255,255,255,.14);color:#fff;border:0;border-radius:14px;padding:12px 14px;font-weight:700;font-size:15px}
+.top{position:absolute;top:calc(10px + env(safe-area-inset-top));left:0;right:0;text-align:center;font-weight:800;text-shadow:0 1px 4px #000}
+.panel{padding:14px 16px calc(16px + env(safe-area-inset-bottom));background:#0f3d2e}
+h2{font-size:17px;margin:4px 0 10px}
+.nums{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.nums button,.vs button{border:0;border-radius:14px;padding:16px 0;font-size:22px;font-weight:800;background:rgba(255,255,255,.14);color:#fff}
+.nums button.sel,.vs button.sel{background:#e8b84a;color:#0f3d2e}
+.vs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.vs button{font-size:17px}
+.save{width:100%;margin-top:14px;border:0;border-radius:16px;padding:17px;font-size:19px;font-weight:800;background:#e8b84a;color:#0f3d2e}
+.save:disabled{opacity:.35}
+.list{flex:1;overflow:auto;padding:calc(14px + env(safe-area-inset-top)) 16px 16px}
+.row{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid rgba(255,255,255,.12)}
+.row img{width:58px;height:58px;border-radius:10px;object-fit:cover}.row b{font-size:22px;margin-left:auto}
+.big{text-align:center;font-size:44px;font-weight:900;color:#e8b84a}.muted{opacity:.65;font-size:13px}
+.tabs{display:flex;gap:8px;margin-bottom:12px}.tabs button{flex:1}.tabs .sel{background:#e8b84a;color:#0f3d2e}
+.err{padding:30px;text-align:center}
+.del{background:none;border:0;color:#fff;opacity:.5;font-size:18px}
+</style></head><body data-who="mum">
+
+<div id="cam" class="screen on">
+  <div class="top" id="who"></div>
+  <video id="v" autoplay playsinline muted></video>
+  <div id="camErr" class="err" style="display:none">Camera blocked. Allow camera access for this site, then reload.</div>
+  <div class="bar"><button class="nav" id="toResults">🏆 Results</button><button class="shutter" id="snap">📸</button><button class="nav" id="flip">🔄</button></div>
+</div>
+
+<div id="rate" class="screen">
+  <img id="shotImg" alt="">
+  <div class="panel">
+    <h2>Score out of 10</h2>
+    <div class="nums" id="nums"></div>
+    <div id="vsWrap"><h2 style="margin-top:14px">Compared to the last tree</h2>
+      <div class="vs" id="vs"><button data-v="better">👍 Better</button><button data-v="same">🤝 Same</button><button data-v="worse">👎 Worse</button></div></div>
+    <div style="display:flex;gap:8px"><button class="save nav" style="width:auto;background:rgba(255,255,255,.14);color:#fff" id="retake">Retake</button><button class="save" id="save" disabled>Save</button></div>
+  </div>
+</div>
+
+<div id="res" class="screen">
+  <div class="list">
+    <div class="tabs"><button class="nav sel" data-t="rank">Ranking</button><button class="nav" data-t="chain">Chain</button></div>
+    <div id="out"></div>
+  </div>
+  <div class="bar"><button class="save" id="back" style="margin:0">📸 Back to camera</button></div>
+</div>
+
+<script>
+(()=>{
+const who=(document.body.dataset.who||new URLSearchParams(location.search).get('p')||'me');
+const KEY='tree-awards-'+who;const $=id=>document.getElementById(id);
+$('who').textContent=document.title=who[0].toUpperCase()+who.slice(1)+"'s Tree Awards";
+let trees=[];try{trees=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(trees))}catch(e){alert('Phone storage full')}};
+let stream,facing='environment',shot=null,score=null,vs=null,tab='rank';
+function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on',s.id===id));}
+async function startCam(){stopCam();try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920}},audio:false});$('v').srcObject=stream;$('camErr').style.display='none';$('v').style.display=''}catch(e){$('camErr').style.display='block';$('v').style.display='none'}}
+function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
+$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;c.getContext('2d').drawImage(v,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);stopCam();score=null;vs=null;$('shotImg').src=shot;$('vsWrap').style.display=trees.length?'':'none';paint();show('rate')};
+$('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';startCam()};
+$('nums').innerHTML=[1,2,3,4,5,6,7,8,9,10].map(n=>`<button data-n="${n}">${n}</button>`).join('');
+$('nums').onclick=e=>{const n=e.target.dataset.n;if(n){score=+n;paint()}};
+$('vs').onclick=e=>{const v=e.target.dataset.v;if(v){vs=v;paint()}};
+function paint(){document.querySelectorAll('#nums button').forEach(b=>b.classList.toggle('sel',+b.dataset.n===score));document.querySelectorAll('#vs button').forEach(b=>b.classList.toggle('sel',b.dataset.v===vs));$('save').disabled=!(score&&(vs||!trees.length));}
+$('retake').onclick=()=>{show('cam');startCam()};
+$('save').onclick=()=>{trees.push({id:Date.now(),photo:shot,score,vs:trees.length?vs:null});store();show('cam');startCam()};
+$('toResults').onclick=()=>{stopCam();render();show('res')};
+$('back').onclick=()=>{show('cam');startCam()};
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('sel',x===b));render()});
+const img=t=>`<img src="${t.photo}" alt="">`;
+function render(){const o=$('out');if(!trees.length){o.innerHTML='<p class="muted" style="text-align:center;padding:40px">No trees yet. Go take a photo!</p>';return}
+if(tab==='rank'){o.innerHTML=[...trees].map((t,i)=>({t,i})).sort((a,b)=>b.t.score-a.t.score).map(({t,i},r)=>`<div class="row"><span style="width:30px;font-weight:800">${['🥇','🥈','🥉'][r]||'#'+(r+1)}</span>${img(t)}<span class="muted">Tree ${i+1}</span><b>${t.score}/10</b><button class="del" data-id="${t.id}">✕</button></div>`).join('')}
+else{let v=0;const rows=trees.map((t,i)=>{if(i)v+=t.vs==='better'?1:t.vs==='worse'?-1:0;return{t,i,v}});
+o.innerHTML=`<div class="muted" style="text-align:center">Chain score</div><div class="big">${v>0?'+':''}${v}</div>`+rows.map(r=>`<div class="row"><span style="width:30px;font-weight:800">${r.i+1}</span>${img(r.t)}<span class="muted">${r.i?{better:'👍 Better',same:'🤝 Same',worse:'👎 Worse'}[r.t.vs]:'🎬 Start'}</span><b>${r.v>0?'+':''}${r.v}</b></div>`).join('')}}
+$('out').onclick=e=>{const id=e.target.dataset.id;if(id&&confirm('Delete this tree?')){trees=trees.filter(t=>t.id!=id);store();render()}};
+startCam();
+})();
+</script></body></html>
