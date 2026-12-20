@@ -9,7 +9,7 @@ video,#shotImg{width:100%;flex:1;object-fit:cover;background:#000;min-height:0}
 .bar{padding:14px 16px calc(14px + env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-between;gap:10px;background:#0f3d2e}
 .shutter{width:76px;height:76px;border-radius:50%;border:5px solid #fff;background:#e8b84a;font-size:30px}
 .nav{background:rgba(255,255,255,.14);color:#fff;border:0;border-radius:14px;padding:12px 14px;font-weight:700;font-size:15px}
-.top{position:absolute;top:calc(10px + env(safe-area-inset-top));left:0;right:0;text-align:center;font-weight:800;text-shadow:0 1px 4px #000}
+.top{z-index:2;position:absolute;top:calc(10px + env(safe-area-inset-top));left:0;right:0;text-align:center;font-weight:800;text-shadow:0 1px 4px #000}
 .panel{padding:14px 16px calc(16px + env(safe-area-inset-bottom));background:#0f3d2e}
 h2{font-size:17px;margin:4px 0 10px}
 .nums{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
@@ -24,13 +24,15 @@ h2{font-size:17px;margin:4px 0 10px}
 .big{text-align:center;font-size:44px;font-weight:900;color:#e8b84a}.muted{opacity:.65;font-size:13px}
 .tabs{display:flex;gap:8px;margin-bottom:12px}.tabs button{flex:1}.tabs .sel{background:#e8b84a;color:#0f3d2e}
 .err{padding:30px;text-align:center}
+.zoom{position:absolute;z-index:2;left:0;right:0;bottom:calc(118px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:8px}.zoom button{background:rgba(0,0,0,.5);color:#fff;border:0;border-radius:20px;padding:8px 13px;font-weight:800;font-size:14px}.zoom .sel{background:#e8b84a;color:#0f3d2e}#cam{overflow:hidden}
 .del{background:none;border:0;color:#fff;opacity:.5;font-size:18px}
 </style></head><body data-who="mum">
 
 <div id="cam" class="screen on">
   <div class="top" id="who"></div>
-  <video id="v" autoplay playsinline muted></video>
+  <div style="flex:1;min-height:0;overflow:hidden;display:flex"><video id="v" autoplay playsinline muted></video></div>
   <div id="camErr" class="err" style="display:none">Camera blocked. Allow camera access for this site, then reload.</div>
+  <div class="zoom" id="zoom"><button data-z="1" class="sel">1×</button><button data-z="2">2×</button><button data-z="3">3×</button><button data-z="5">5×</button></div>
   <div class="bar"><button class="nav" id="toResults">🏆 Results</button><button class="shutter" id="snap">📸</button><button class="nav" id="flip">🔄</button></div>
 </div>
 
@@ -65,11 +67,16 @@ const idbSet=(k,v)=>dbP.then(db=>new Promise((r,j)=>{const t=db.transaction('kv'
 const store=()=>{idbSet(KEY,trees).catch(()=>alert('Could not save - phone storage full?'));try{localStorage.setItem(KEY,JSON.stringify(trees))}catch(e){}};
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 idbGet(KEY).then(v=>{let ls=null;try{ls=JSON.parse(localStorage.getItem(KEY))}catch(e){}trees=(v&&v.length)?v:(ls||[]);if(!v&&ls&&ls.length)store();});
-let stream,facing='environment',shot=null,score=null,vs=null,tab='rank';
+let zoom=1,hwZoom=null,stream,facing='environment',shot=null,score=null,vs=null,tab='rank';
 function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on',s.id===id));}
-async function startCam(){stopCam();try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920}},audio:false});$('v').srcObject=stream;$('camErr').style.display='none';$('v').style.display=''}catch(e){$('camErr').style.display='block';$('v').style.display='none'}}
+async function startCam(){stopCam();try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920}},audio:false});$('v').srcObject=stream;const tr=stream.getVideoTracks()[0],cap=tr.getCapabilities?tr.getCapabilities():{};hwZoom=cap.zoom||null;setZoom(zoom);$('camErr').style.display='none';$('v').style.display=''}catch(e){$('camErr').style.display='block';$('v').style.display='none'}}
+function setZoom(z){const mx=hwZoom?hwZoom.max:5;z=Math.max(1,Math.min(z,Math.max(mx,1)));zoom=z;document.querySelectorAll('#zoom button').forEach(b=>b.classList.toggle('sel',+b.dataset.z===Math.round(z)));
+if(hwZoom&&stream){stream.getVideoTracks()[0].applyConstraints({advanced:[{zoom:Math.min(hwZoom.max,Math.max(hwZoom.min,z))}]}).catch(()=>{});$('v').style.transform=''}else $('v').style.transform=`scale(${z})`;}
+$('zoom').onclick=e=>{if(e.target.dataset.z)setZoom(+e.target.dataset.z)};
+let pd=0,pz=1;$('v').addEventListener('touchstart',e=>{if(e.touches.length===2){pd=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);pz=zoom}},{passive:true});
+$('v').addEventListener('touchmove',e=>{if(e.touches.length===2&&pd){const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);setZoom(pz*d/pd)}},{passive:true});
 function stopCam(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
-$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;c.getContext('2d').drawImage(v,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);stopCam();score=null;vs=null;$('shotImg').src=shot;$('vsWrap').style.display=trees.length?'':'none';paint();show('rate')};
+$('snap').onclick=()=>{const v=$('v');if(!v.videoWidth)return;const s=Math.min(1,900/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=v.videoWidth*s;c.height=v.videoHeight*s;const dz=hwZoom?1:zoom,sw=v.videoWidth/dz,sh=v.videoHeight/dz;c.getContext('2d').drawImage(v,(v.videoWidth-sw)/2,(v.videoHeight-sh)/2,sw,sh,0,0,c.width,c.height);shot=c.toDataURL('image/jpeg',.75);stopCam();score=null;vs=null;$('shotImg').src=shot;$('vsWrap').style.display=trees.length?'':'none';paint();show('rate')};
 $('flip').onclick=()=>{facing=facing==='environment'?'user':'environment';startCam()};
 $('nums').innerHTML=[1,2,3,4,5,6,7,8,9,10].map(n=>`<button data-n="${n}">${n}</button>`).join('');
 $('nums').onclick=e=>{const n=e.target.dataset.n;if(n){score=+n;paint()}};
