@@ -387,6 +387,20 @@ async function selectDemo(fileName: string): Promise<void> {
   });
 }
 
+/**
+ * Sightline speed test: the same 1 MB every time, random bytes so compression
+ * can't flatter the result. The receiver's goodput and elapsed metrics give the KB/s.
+ */
+async function selectSpeedTest(): Promise<void> {
+  const name = "sightline-speed-test-1MB.bin";
+  await startSelection(msg.send.preparingFile(name), async () => {
+    const bytes = new Uint8Array(1024 * 1024);
+    let x = 0x9e3779b9;
+    for (let i = 0; i < bytes.length; i++) { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; bytes[i] = x & 0xff; }
+    return { name, size: bytes.length, packed: await packFile(name, "application/octet-stream", bytes) };
+  });
+}
+
 async function selectFile(): Promise<void> {
   const file = cfgFile.files?.[0];
   if (!file) return;
@@ -448,6 +462,7 @@ async function main() {
       if (target && (target.closest(".file-picker-button") || target === cfgFile)) stopTransfer();
     });
     sendSnippetBtn.addEventListener("click", () => void selectSnippet());
+    document.getElementById("speed-test")?.addEventListener("click", () => void selectSpeedTest());
     for (const input of modeInputs) input.addEventListener("change", applyMode);
   }
   applyMode();
