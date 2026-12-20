@@ -20,6 +20,7 @@ import DecimenCodec, { type DecimenModule, type DecimenQuad } from "../vendor/de
 import { enhanceRGBA } from "../shared/enhance";
 import { looksColoured, unmixRGB } from "../shared/unmix";
 const chan: Uint8Array[] = [];
+let flip = false;
 
 const scratch = {};
 /** Identity of a decoded symbol, to merge results from the clean-up passes. */
@@ -192,7 +193,10 @@ ctx.onmessage = async (e: MessageEvent) => {
     // Full frames: when nothing decoded or a code was seen but not read. Crops: when the code didn't read.
     if (symbols.length === 0 || (full && sightings.length > 0)) {
       const seen = new Set(symbols.map((y) => keyOf(y.bytes)));
-      for (const kind of ["sharp", "smooth"] as const) {
+      // One clean-up per miss, alternating sharp/smooth between frames: half the cost of trying both,
+      // and a code missed on this frame gets the other filter on the next one.
+      flip = !flip;
+      for (const kind of [flip ? "sharp" : "smooth"] as const) {
         const view = zx.HEAPU8.subarray(ptr, ptr + pw * ph * 4);
         view.set(pixels.data instanceof Uint8Array ? pixels.data : new Uint8Array(pixels.data.buffer));
         enhanceRGBA(view, pw, ph, kind, scratch);

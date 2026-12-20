@@ -610,6 +610,8 @@ async function applyCameraExtras() {
     await applyAdvancedConstraint(track, { focusMode: "continuous" });
   }
   setupZoom(track);
+  setupExposure(track);
+  camInfo = describeCamera(track);
   (document.getElementById("copy-result") as HTMLElement).hidden = false;
   // Unconditional loops, not gated on the cap existing: with a camera picker
   // these limits change within a session (a telephoto's ceiling is not the
@@ -1494,14 +1496,44 @@ function setupZoom(track: MediaStreamTrack): void {
   };
   input.value = String(start);
   apply(start);
-  input.oninput = () => apply(Number(input.value));
+  input.oninput = () => { apply(Number(input.value)); camInfo = describeCamera(track); };
+}
+
+let camInfo = "-";
+function describeCamera(track: MediaStreamTrack): string {
+  const s = track.getSettings() as MediaTrackSettings & { zoom?: number; exposureCompensation?: number };
+  return `${s.width}x${s.height} @ ${Math.round(s.frameRate ?? 0)} fps (asked)` + (s.zoom ? `, zoom ${s.zoom.toFixed(1)}x` : "") + (s.exposureCompensation !== undefined ? `, exposure ${s.exposureCompensation}` : "");
+}
+
+/**
+ * Sightline: exposure. In a dim room the phone stretches each exposure (Android drops to 10 fps),
+ * which smears moving codes and catches two codes at once. The sender's screen is bright, so asking
+ * the camera to expose darker keeps the shutter short and the frame rate up.
+ */
+function setupExposure(track: MediaStreamTrack): void {
+  const row = document.getElementById("ev-row") as HTMLElement;
+  const input = document.getElementById("cfg-ev") as HTMLInputElement;
+  const label = document.getElementById("ev-val") as HTMLElement;
+  const caps = (track.getCapabilities?.() ?? {}) as { exposureCompensation?: { min: number; max: number; step?: number } };
+  const ec = caps.exposureCompensation;
+  if (!ec || !(ec.max > ec.min)) { row.hidden = true; return; }
+  row.hidden = false;
+  input.min = String(Math.max(ec.min, -4)); input.max = String(Math.min(ec.max, 1)); input.step = String(ec.step || 0.5);
+  let saved = NaN;
+  try { saved = Number(localStorage.getItem("sightline-ev")); } catch { /* storage blocked */ }
+  const start = Number.isFinite(saved) && localStorage.getItem("sightline-ev") !== null ? saved : Math.max(ec.min, -1.5);
+  const apply = (v: number) => {
+    label.textContent = (v > 0 ? "+" : "") + v.toFixed(1);
+    void track.applyConstraints({ advanced: [{ exposureCompensation: v } as MediaTrackConstraintSet] }).catch(() => undefined);
+    try { localStorage.setItem("sightline-ev", String(v)); } catch { /* storage blocked */ }
+  };
+  input.value = String(start); apply(start);
+  input.oninput = () => { apply(Number(input.value)); camInfo = describeCamera(track); };
 }
 
 /** Sightline: one tap copies the speed-test numbers as text to paste anywhere. */
 document.getElementById("copy-result")?.addEventListener("click", () => {
   const v = (id: string) => document.getElementById(id)?.textContent?.trim() ?? "";
-  const track = stream?.getVideoTracks()[0];
-  const set = track?.getSettings() as (MediaTrackSettings & { zoom?: number }) | undefined;
   const lines = [
     "Sightline speed result " + new Date().toISOString().slice(0, 16).replace("T", " "),
     "progress: " + v("progress-label"),
@@ -1510,7 +1542,8 @@ document.getElementById("copy-result")?.addEventListener("click", () => {
     "capture fps: " + v("m-cap") + "   decode fps: " + v("m-dec"),
     "frames new/dup: " + v("m-frames") + "   blocks K: " + v("m-k") + "   block len: " + v("m-block"),
     "transfer: " + v("m-payload"),
-    "camera: " + (set ? `${set.width}x${set.height} @ ${Math.round(set.frameRate ?? 0)} fps` : "-") + (set?.zoom ? `, zoom ${set.zoom}x` : ""),
+    "camera: " + camInfo,
+    "decoders: " + pool.size,
     "receiver: " + navigator.userAgent,
   ];
   const text = lines.join("\n");

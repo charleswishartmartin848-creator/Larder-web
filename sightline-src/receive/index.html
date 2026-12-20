@@ -64,6 +64,11 @@
           <input id="cfg-zoom" type="range" min="1" max="5" step="0.1" value="2" style="flex:1" />
           <span id="zoom-val">2.0x</span>
         </div>
+        <div id="ev-row" hidden style="display:flex;gap:10px;align-items:center;margin:0 0 10px">
+          <span>exposure</span>
+          <input id="cfg-ev" type="range" min="-3" max="0" step="0.5" value="-1.5" style="flex:1" />
+          <span id="ev-val">-1.5</span>
+        </div>
         <div id="zoom-tip" hidden style="font-size:13px;opacity:.75;margin-bottom:8px">Phone cameras can't focus closer than about 10–15 cm. Hold this phone 15–25 cm away and use zoom so the codes fill the picture.</div>
         <button id="copy-result" type="button" hidden style="width:100%;margin:6px 0">Copy speed result</button>
         <div id="result"></div>
