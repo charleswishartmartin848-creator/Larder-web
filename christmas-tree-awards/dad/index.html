@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Tree Awards</title><meta name="theme-color" content="#0f3d2e">
+<title>Tree Awards</title><meta name="theme-color" content="#0f3d2e"><link rel="manifest" href="manifest.json"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="icon" href="../icon.svg"><link rel="apple-touch-icon" href="../icon.png">
 <style>
 *{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
 body{font-family:-apple-system,system-ui,sans-serif;background:#0f3d2e;color:#fff;height:100dvh;overflow:hidden}
@@ -58,8 +58,13 @@ h2{font-size:17px;margin:4px 0 10px}
 const who=(document.body.dataset.who||new URLSearchParams(location.search).get('p')||'me');
 const KEY='tree-awards-'+who;const $=id=>document.getElementById(id);
 $('who').textContent=document.title=who[0].toUpperCase()+who.slice(1)+"'s Tree Awards";
-let trees=[];try{trees=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
-const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(trees))}catch(e){alert('Phone storage full')}};
+let trees=[];
+const dbP=new Promise((res,rej)=>{const r=indexedDB.open('tree-awards',1);r.onupgradeneeded=()=>r.result.createObjectStore('kv');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const idbGet=k=>dbP.then(db=>new Promise(r=>{const q=db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}));
+const idbSet=(k,v)=>dbP.then(db=>new Promise((r,j)=>{const t=db.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=r;t.onerror=()=>j(t.error)}));
+const store=()=>{idbSet(KEY,trees).catch(()=>alert('Could not save - phone storage full?'));try{localStorage.setItem(KEY,JSON.stringify(trees))}catch(e){}};
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
+idbGet(KEY).then(v=>{let ls=null;try{ls=JSON.parse(localStorage.getItem(KEY))}catch(e){}trees=(v&&v.length)?v:(ls||[]);if(!v&&ls&&ls.length)store();});
 let stream,facing='environment',shot=null,score=null,vs=null,tab='rank';
 function show(id){document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on',s.id===id));}
 async function startCam(){stopCam();try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920}},audio:false});$('v').srcObject=stream;$('camErr').style.display='none';$('v').style.display=''}catch(e){$('camErr').style.display='block';$('v').style.display='none'}}
